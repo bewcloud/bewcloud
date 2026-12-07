@@ -8,6 +8,8 @@ const MAX_REQUEST_SIZE_IN_MEGABYTES = config.core.maxRequestSizeInMegabytes;
 const MAX_UPLOAD_SIZE_IN_MEGABYTES = config.files.maxUploadSizeInMegabytes;
 const MAX_REQUEST_SIZE_IN_BYTES = MAX_REQUEST_SIZE_IN_MEGABYTES * 1024 * 1024;
 const MAX_UPLOAD_SIZE_IN_BYTES = MAX_UPLOAD_SIZE_IN_MEGABYTES * 1024 * 1024;
+// Only the app itself may make credentialed cross-origin requests
+const ALLOWED_CORS_ORIGIN = new URL(config.auth.baseUrl).origin;
 
 function applyCorsHeadersToResponse(origin: string, response: Response) {
   const headers = response.headers;
@@ -66,7 +68,7 @@ async function handler(request: Request) {
     return new Response('Payload too large', { status: 413 });
   }
 
-  const origin = request.headers.get('Origin') || '*';
+  const origin = ALLOWED_CORS_ORIGIN;
 
   // CORS headers for non-DAV routes
   if (

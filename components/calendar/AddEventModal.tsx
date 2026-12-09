@@ -109,7 +109,7 @@ export default function AddEventModal(
               id='event_start_date'
               value={newEvent.value?.startDate ? new Date(newEvent.value.startDate).toISOString().substring(0, 16) : ''}
               onInput={(event) =>
-                newEvent.value = { ...newEvent.value!, startDate: new Date(event.currentTarget.value) }}
+                newEvent.value = { ...newEvent.value!, startDate: new Date(event.currentTarget.valueAsNumber) }}
             />
             <aside class='text-sm text-slate-400 p-2 '>
               Dates are set in the default calendar timezone, controlled by Radicale.
@@ -123,7 +123,8 @@ export default function AddEventModal(
               name='event_end_date'
               id='event_end_date'
               value={newEvent.value?.endDate ? new Date(newEvent.value.endDate).toISOString().substring(0, 16) : ''}
-              onInput={(event) => newEvent.value = { ...newEvent.value!, endDate: new Date(event.currentTarget.value) }}
+              onInput={(event) =>
+                newEvent.value = { ...newEvent.value!, endDate: new Date(event.currentTarget.valueAsNumber) }}
             />
             <aside class='text-sm text-slate-400 p-2 '>
               Dates are set in the default calendar timezone, controlled by Radicale.

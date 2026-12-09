@@ -1,4 +1,4 @@
-import { getCalendarEventStyle } from '/public/ts/utils/calendar.ts';
+import { calendarDisplayEnd, getCalendarEventStyle } from '/public/ts/utils/calendar.ts';
 export default function CalendarViewDay({
   startDate,
   visibleCalendars,
@@ -32,7 +32,7 @@ export default function CalendarViewDay({
     endDayDate.setUTCSeconds(59);
     endDayDate.setUTCMilliseconds(999);
     const eventStartDate = new Date(calendarEvent.startDate);
-    const eventEndDate = new Date(calendarEvent.endDate);
+    const eventEndDate = calendarDisplayEnd(calendarEvent);
     if (eventStartDate >= startDayDate && eventEndDate <= endDayDate) {
       return true;
     }
@@ -103,8 +103,7 @@ export default function CalendarViewDay({
         return false;
       }
       const eventStartDate = new Date(calendarEvent.startDate);
-      const eventEndDate = new Date(calendarEvent.endDate);
-      eventEndDate.setUTCSeconds(eventEndDate.getUTCSeconds() - 1);
+      const eventEndDate = calendarDisplayEnd(calendarEvent);
       if (eventStartDate >= startHourDate && eventEndDate <= endHourDate) {
         return true;
       }

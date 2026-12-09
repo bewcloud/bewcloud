@@ -44,7 +44,7 @@ async function get({ request, user, match, session, isRunningLocally }: RequestH
 
   const dateRange = getDateRangeForCalendarView(startDate, view);
 
-  const userCalendarEvents = await CalendarEventModel.list(userId, visibleCalendarIds, dateRange);
+  const userCalendarEvents = await CalendarEventModel.list(userId, visibleCalendarIds, { dateRange });
 
   const htmlContent = defaultHtmlContent({
     userCalendars,

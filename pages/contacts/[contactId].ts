@@ -9,16 +9,22 @@ import { formFields } from '/components/contacts/ViewContact.tsx';
 import { basicLayoutResponse } from '/lib/utils/layout.tsx';
 import Loading from '/components/Loading.ts';
 
+function contactUid(match: URLPatternResult): string {
+  const id = match.pathname.groups.contactId;
+  if (!id) throw new Error('NotFound');
+  try {
+    return decodeURIComponent(id);
+  } catch {
+    throw new Error('NotFound');
+  }
+}
+
 async function get({ request, user, match, session, isRunningLocally }: RequestHandlerParams) {
   if (!(await AppConfig.isAppEnabled('contacts'))) {
     throw new Error('Contacts app is not enabled');
   }
 
-  if (!match.pathname.groups.contactId) {
-    throw new Error('NotFound');
-  }
-
-  const { contactId } = match.pathname.groups;
+  const contactId = contactUid(match);
 
   const searchParams = new URL(request.url).searchParams;
   const addressBookId = searchParams.get('addressBookId') || undefined;
@@ -51,11 +57,7 @@ async function post({ request, user, match, session, isRunningLocally }: Request
     throw new Error('Contacts app is not enabled');
   }
 
-  if (!match.pathname.groups.contactId) {
-    throw new Error('NotFound');
-  }
-
-  const { contactId } = match.pathname.groups;
+  const contactId = contactUid(match);
 
   const searchParams = new URL(request.url).searchParams;
   const addressBookId = searchParams.get('addressBookId') || undefined;

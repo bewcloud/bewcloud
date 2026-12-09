@@ -70,7 +70,9 @@ export function formFields(calendarEvent: CalendarEvent, calendars: Calendar[], 
       label: 'Status',
       type: 'select',
       value: calendarEvent.status,
-      options: (['scheduled', 'pending', 'canceled'] as CalendarEvent['status'][]).map((status) => ({
+      options: (['scheduled', 'pending', 'canceled'] satisfies NonNullable<CalendarEvent['status']>[]).map((
+        status,
+      ) => ({
         label: capitalizeWord(status),
         value: status,
       })),

@@ -1,19 +1,10 @@
-import { createDAVClient } from '/lib/models/dav.js';
+import { DAVCalendar, DAVModel, DAVObject } from '/lib/models/dav.ts';
 import { AppConfig } from '/lib/config.ts';
 import { getColorAsHex, parseVCalendar } from '/public/ts/utils/calendar.ts';
 import { concurrentPromises } from '/public/ts/utils/misc.ts';
 import { UserModel } from '/lib/models/user.ts';
 
-interface DAVObject extends Record<string, any> {
-  data?: string;
-  displayName?: string;
-  ctag?: string;
-  url: string;
-  uid?: string;
-}
-
-export interface Calendar extends DAVObject {
-  calendarColor?: string;
+export interface Calendar extends DAVCalendar {
   isVisible: boolean;
 }
 
@@ -31,6 +22,7 @@ export interface CalendarEvent extends DAVObject {
   location?: string;
   eventUrl?: string;
   sequence?: number;
+  status?: 'scheduled' | 'pending' | 'canceled';
   isRecurring?: boolean;
   recurringRrule?: string;
   recurrenceId?: string;
@@ -53,42 +45,13 @@ export interface CalendarEventReminder {
 
 const calendarConfig = await AppConfig.getCalendarConfig();
 
-async function getClient(userId: string) {
-  const client = await createDAVClient({
-    serverUrl: calendarConfig.calDavUrl,
-    credentials: {},
-    authMethod: 'Custom',
-    // deno-lint-ignore require-await
-    authFunction: async () => {
-      return {
-        'X-Remote-User': userId,
-      };
-    },
-    fetchOptions: {
-      timeout: 15_000,
-    },
-    defaultAccountType: 'caldav',
-    rootUrl: `${calendarConfig.calDavUrl}/`,
-    principalUrl: `${calendarConfig.calDavUrl}/${userId}/`,
-    homeUrl: `${calendarConfig.calDavUrl}/${userId}/`,
-  });
-
-  return client;
-}
-
 export class CalendarModel {
   static async list(
     userId: string,
   ): Promise<Calendar[]> {
-    const client = await getClient(userId);
+    const client = new DAVModel(calendarConfig.calDavUrl, userId);
 
-    const calendarUrl = `${calendarConfig.calDavUrl}/${userId}/`;
-
-    const davCalendars: DAVObject[] = await client.fetchCalendars({
-      calendar: {
-        url: calendarUrl,
-      },
-    });
+    const davCalendars = await client.fetchCalendars();
 
     const user = await UserModel.getById(userId);
 
@@ -97,10 +60,8 @@ export class CalendarModel {
 
       return {
         ...davCalendar,
-        displayName: decodeURIComponent(davCalendar.displayName || '(empty)'),
-        calendarColor: decodeURIComponent(
-          typeof davCalendar.calendarColor === 'string' ? davCalendar.calendarColor : getColorAsHex('bg-gray-700'),
-        ),
+        displayName: davCalendar.displayName || '(empty)',
+        calendarColor: davCalendar.calendarColor || getColorAsHex('bg-gray-700'),
         isVisible: !user.extra.hidden_calendar_ids?.includes(uid),
         uid,
       };
@@ -124,19 +85,10 @@ export class CalendarModel {
     color: string,
   ): Promise<void> {
     const calendarId = crypto.randomUUID();
-    const calendarUrl = `${calendarConfig.calDavUrl}/${userId}/${calendarId}/`;
+    const client = new DAVModel(calendarConfig.calDavUrl, userId);
+    const calendarUrl = client.collectionUrl(calendarId);
 
-    const client = await getClient(userId);
-
-    await client.makeCalendar({
-      url: calendarUrl,
-      props: {
-        displayname: name,
-      },
-    });
-
-    // Cannot properly set color with makeCalendar, so we quickly update it instead
-    await this.update(userId, calendarUrl, name, color);
+    await client.createCalendar(calendarUrl, name, color);
   }
 
   static async update(
@@ -145,109 +97,75 @@ export class CalendarModel {
     displayName: string,
     color?: string,
   ): Promise<void> {
-    // Make "manual" request (https://www.rfc-editor.org/rfc/rfc4791.html#page-20) because the dav client doesn't have PROPPATCH
-    const xmlBody = `<?xml version="1.0" encoding="utf-8"?>
-<d:proppatch xmlns:d="DAV:" xmlns:a="http://apple.com/ns/ical/">
-  <d:set>
-    <d:prop>
-      <d:displayname>${encodeURIComponent(displayName)}</d:displayname>
-      ${color ? `<a:calendar-color>${encodeURIComponent(color)}</a:calendar-color>` : ''}
-    </d:prop>
-  </d:set>
-</d:proppatch>`;
+    const client = new DAVModel(calendarConfig.calDavUrl, userId);
 
-    await fetch(calendarUrl, {
-      method: 'PROPPATCH',
-      headers: {
-        'Content-Type': 'application/xml; charset=utf-8',
-        'X-Remote-User': userId,
-      },
-      body: xmlBody,
-    });
+    await client.updateCalendar(calendarUrl, displayName, color);
   }
 
   static async delete(
     userId: string,
     calendarId: string,
   ): Promise<void> {
-    const calendarUrl = `${calendarConfig.calDavUrl}/${userId}/${calendarId}/`;
+    const client = new DAVModel(calendarConfig.calDavUrl, userId);
+    const calendarUrl = client.collectionUrl(calendarId);
 
-    const client = await getClient(userId);
-
-    await client.deleteObject({
-      url: calendarUrl,
-    });
+    await client.deleteObject(calendarUrl);
   }
+}
+
+interface CalendarEventListOptions {
+  dateRange?: { start: Date; end: Date };
+  includeData?: boolean;
 }
 
 export class CalendarEventModel {
   private static async fetchByCalendarId(
     userId: string,
     calendarId: string,
-    dateRange?: { start: Date; end: Date },
+    { dateRange, includeData }: CalendarEventListOptions,
   ): Promise<CalendarEvent[]> {
-    const client = await getClient(userId);
+    const client = new DAVModel(calendarConfig.calDavUrl, userId);
 
-    const fetchOptions: { calendar: { url: string }; timeRange?: { start: string; end: string }; expand?: boolean } = {
-      calendar: {
-        url: `${calendarConfig.calDavUrl}/${userId}/${calendarId}/`,
-      },
-    };
-
-    const davCalendarEvents: DAVObject[] = await client.fetchCalendarObjects(fetchOptions);
-
-    if (dateRange) {
-      fetchOptions.timeRange = {
-        start: dateRange.start.toISOString(),
-        end: dateRange.end.toISOString(),
-      };
-      fetchOptions.expand = true;
-
-      // Sometimes the expand option doesn't return anything, so we we fetch with and without it, when queried for a date range
-      const davCalendarEventsWithExpansion = await client.fetchCalendarObjects(fetchOptions);
-
-      for (const davCalendarEvent of davCalendarEventsWithExpansion) {
-        // Only add the events that are not already in the list
-        if (!davCalendarEvents.some((davCalendarEvent) => davCalendarEvent.url === davCalendarEvent.url)) {
-          davCalendarEvents.push(davCalendarEvent);
-        }
+    const calendarUrl = client.collectionUrl(calendarId);
+    const originals = await client.fetchCalendarObjects(calendarUrl, { timeRange: dateRange });
+    const resources = new Map(originals.map((resource) => [
+      resource.url,
+      { resource, events: parseVCalendar(resource.data || '') },
+    ]));
+    if (dateRange && Array.from(resources.values()).some(({ events }) => events.some((event) => event.isRecurring))) {
+      const expanded = await client.fetchCalendarObjects(calendarUrl, { timeRange: dateRange, expand: true });
+      for (const resource of expanded) {
+        const original = resources.get(resource.url);
+        const events = parseVCalendar(resource.data || '');
+        if (!events.some((event) => event.recurrenceId)) continue;
+        const rule = original?.events.find((event) => event.recurringRrule)?.recurringRrule;
+        for (const event of events) event.recurringRrule = rule;
+        resources.set(resource.url, { resource: original?.resource ?? resource, events });
       }
     }
 
-    const calendarEvents: CalendarEvent[] = [];
-
-    for (const davCalendarEvent of davCalendarEvents) {
-      let uid = davCalendarEvent.url.split('/').filter(Boolean).pop()!;
-
-      const parsedEvents = parseVCalendar(davCalendarEvent.data || '');
-
-      for (const parsedEvent of parsedEvents) {
-        if (parsedEvent.uid) {
-          uid = parsedEvent.uid;
-        }
-
-        calendarEvents.push({
-          ...davCalendarEvent,
-          ...parsedEvent,
-          uid,
-          calendarId,
-        });
-      }
-    }
-
-    return calendarEvents;
+    return Array.from(resources.values()).flatMap(({ resource, events }) =>
+      events.map((event) => ({
+        ...event,
+        url: resource.url,
+        etag: resource.etag,
+        uid: event.uid || resource.url.split('/').pop(),
+        calendarId,
+        ...(includeData ? { data: resource.data } : {}),
+      }))
+    );
   }
 
   static async list(
     userId: string,
     calendarIds: string[],
-    dateRange?: { start: Date; end: Date },
+    options: CalendarEventListOptions = {},
   ): Promise<CalendarEvent[]> {
     const allCalendarEvents: CalendarEvent[] = [];
 
     await concurrentPromises(
       calendarIds.map((calendarId) => async () => {
-        const calendarEvents = await this.fetchByCalendarId(userId, calendarId, dateRange);
+        const calendarEvents = await this.fetchByCalendarId(userId, calendarId, options);
 
         allCalendarEvents.push(...calendarEvents);
 
@@ -264,29 +182,21 @@ export class CalendarEventModel {
     calendarId: string,
     eventId: string,
   ): Promise<CalendarEvent | undefined> {
-    const client = await getClient(userId);
+    const client = new DAVModel(calendarConfig.calDavUrl, userId);
 
-    const davCalendarEvents: DAVObject[] = await client.fetchCalendarObjects({
-      calendar: {
-        url: `${calendarConfig.calDavUrl}/${userId}/${calendarId}/`,
-      },
-      objectUrls: [`${calendarConfig.calDavUrl}/${userId}/${calendarId}/${eventId}.ics`],
-    });
-
-    if (davCalendarEvents.length === 0) {
-      return undefined;
+    const calendarUrl = client.collectionUrl(calendarId);
+    const resources = await client.fetchCalendarObjects(calendarUrl, { uid: eventId });
+    for (const resource of resources) {
+      // CalDAV text-match can return substring matches. Only mutate the resource with the exact master UID.
+      if (new URL('.', resource.url).href !== new URL(calendarUrl).href) continue;
+      const events = parseVCalendar(resource.data || '');
+      const event = events.find((item) => !item.recurrenceId && item.uid === eventId) ??
+        events.find((item) => item.recurrenceMasterUid === eventId);
+      if (event) {
+        return { ...resource, ...event, uid: eventId, calendarId };
+      }
     }
-
-    const davCalendarEvent = davCalendarEvents[0];
-
-    const calendarEvent: CalendarEvent = {
-      ...davCalendarEvent,
-      ...parseVCalendar(davCalendarEvent.data || '')[0],
-      uid: eventId,
-      calendarId,
-    };
-
-    return calendarEvent;
+    return undefined;
   }
 
   static async create(
@@ -295,44 +205,32 @@ export class CalendarEventModel {
     eventId: string,
     vCalendar: string,
   ): Promise<void> {
-    const client = await getClient(userId);
+    const client = new DAVModel(calendarConfig.calDavUrl, userId);
 
-    const calendarUrl = `${calendarConfig.calDavUrl}/${userId}/${calendarId}/`;
+    const calendarUrl = client.collectionUrl(calendarId);
 
-    await client.createCalendarObject({
-      calendar: {
-        url: calendarUrl,
-      },
-      iCalString: vCalendar,
-      filename: `${eventId}.ics`,
-    });
+    const url = `${calendarUrl}${encodeURIComponent(eventId)}.ics`;
+    await client.createObject(url, vCalendar, 'calendar');
   }
 
   static async update(
     userId: string,
     eventUrl: string,
     ics: string,
+    etag?: string,
   ): Promise<void> {
-    const client = await getClient(userId);
+    const client = new DAVModel(calendarConfig.calDavUrl, userId);
 
-    await client.updateCalendarObject({
-      calendarObject: {
-        url: eventUrl,
-        data: ics,
-      },
-    });
+    await client.updateObject(eventUrl, ics, 'calendar', etag);
   }
 
   static async delete(
     userId: string,
     eventUrl: string,
+    etag?: string,
   ): Promise<void> {
-    const client = await getClient(userId);
+    const client = new DAVModel(calendarConfig.calDavUrl, userId);
 
-    await client.deleteCalendarObject({
-      calendarObject: {
-        url: eventUrl,
-      },
-    });
+    await client.deleteObject(eventUrl, etag);
   }
 }

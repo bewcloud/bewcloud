@@ -48,6 +48,12 @@ const CALENDAR_COLOR_OPTIONS_HEX = [
   '#384354',
 ] as const;
 
+const VCALENDAR_EVENT_STATUSES = {
+  scheduled: 'CONFIRMED',
+  pending: 'TENTATIVE',
+  canceled: 'CANCELLED',
+} as const;
+
 export function getColorAsHex(
   calendarColor: (typeof CALENDAR_COLOR_OPTIONS)[number],
 ): (typeof CALENDAR_COLOR_OPTIONS_HEX)[number] {
@@ -57,21 +63,12 @@ export function getColorAsHex(
 }
 
 export function getIdFromVEvent(vEvent: string): string {
-  const lines = vEvent.split('\n').map((line) => line.trimEnd()).filter(Boolean);
-
-  // Loop through every line and find the UID line
-  for (const line of lines) {
-    if (line.startsWith('UID:')) {
-      const uid = line.replace('UID:', '');
-      return uid.trim();
-    }
-  }
-
-  return crypto.randomUUID();
+  const uid = unfoldCalendarLines(vEvent).find((line) => /^UID[:;]/i.test(line));
+  return uid ? getSafelyUnescapedTextFromVCalendar(uid.slice(uid.indexOf(':') + 1).trim()) : crypto.randomUUID();
 }
 
 export function splitTextIntoVEvents(text: string): string[] {
-  const lines = text.split('\n').map((line) => line.trimEnd()).filter(Boolean);
+  const lines = text.split(/\r?\n/);
   const vEvents: string[] = [];
   const currentVEvent: string[] = [];
   let hasFoundBeginVEvent = false;
@@ -97,22 +94,48 @@ export function splitTextIntoVEvents(text: string): string[] {
   return vEvents;
 }
 
+export function calendarTimezones(ics: string): string[] {
+  return ics.match(/^BEGIN:VTIMEZONE\r?$[\s\S]*?^END:VTIMEZONE\r?$/gm) || [];
+}
+
+export function wrapCalendar(components: string[]): string {
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//bewCloud//Calendar//EN', ...components, 'END:VCALENDAR']
+    .join('\n').replace(/\r?\n/g, '\r\n');
+}
+
+export function* calendarResources(ics: string): Generator<string> {
+  const zones = new Map(calendarTimezones(ics).map((zone) => [/^TZID:(.+)$/m.exec(zone)?.[1].trim(), zone]));
+  for (const events of Map.groupBy(splitTextIntoVEvents(ics), getIdFromVEvent).values()) {
+    const referenced = new Set<string>();
+    for (const event of events) {
+      for (const match of event.replace(/\r?\n[ \t]/g, '').matchAll(/;TZID=(?:"([^"]+)"|([^;:\r\n]+))/gi)) {
+        const zone = zones.get(match[1] || match[2]);
+        if (zone) referenced.add(zone);
+      }
+    }
+    yield wrapCalendar([...referenced, ...events]);
+  }
+}
+
 export function getDateRangeForCalendarView(
   calendarStartDate: string,
   calendarView: 'day' | 'week' | 'month',
 ): { start: Date; end: Date } {
   const dateRange = { start: new Date(calendarStartDate), end: new Date(calendarStartDate) };
 
-  if (calendarView === 'day') {
-    dateRange.start.setUTCDate(dateRange.start.getUTCDate() - 1);
-    dateRange.end.setUTCDate(dateRange.end.getUTCDate() + 1);
+  if (calendarView === 'month') {
+    const weeks = getWeeksForMonth(dateRange.start);
+    dateRange.start = weeks[0][0].date;
+    dateRange.end = new Date(weeks.at(-1)!.at(-1)!.date);
   } else if (calendarView === 'week') {
-    dateRange.start.setUTCDate(dateRange.start.getUTCDate() - 7);
-    dateRange.end.setUTCDate(dateRange.end.getUTCDate() + 7);
-  } else {
-    dateRange.start.setUTCDate(dateRange.start.getUTCDate() - 7);
-    dateRange.end.setUTCDate(dateRange.end.getUTCDate() + 31);
+    dateRange.start.setUTCDate(dateRange.start.getUTCDate() - (dateRange.start.getUTCDay() + 6) % 7);
+    dateRange.end = new Date(dateRange.start);
+    dateRange.end.setUTCDate(dateRange.end.getUTCDate() + 6);
   }
+
+  // Radicale filters by instant, while the grid also displays local and all-day dates.
+  dateRange.start.setUTCDate(dateRange.start.getUTCDate() - 1);
+  dateRange.end.setUTCDate(dateRange.end.getUTCDate() + 2);
 
   return dateRange;
 }
@@ -139,12 +162,28 @@ export function getVCalendarDate(date: Date | string) {
   return new Date(date).toISOString().substring(0, 19).replaceAll('-', '').replaceAll(':', '');
 }
 
+export function parseCalendarInputDate(value: string): Date {
+  // Calendar forms represent wall-clock time using UTC fields, independent of the browser's timezone.
+  return new Date(`${value}Z`);
+}
+
+function unfoldCalendarLines(text: string): string[] {
+  return text.replace(/\r?\n[ \t]/g, '').split(/\r?\n/).filter(Boolean);
+}
+
 function getSafelyEscapedTextForVCalendar(text: string) {
-  return text.replaceAll('\n', '\\n').replaceAll(',', '\\,');
+  return text.replaceAll('\\', '\\\\').replaceAll('\n', '\\n').replaceAll(',', '\\,').replaceAll(';', '\\;');
 }
 
 function getSafelyUnescapedTextFromVCalendar(text: string) {
-  return text.replaceAll('\\n', '\n').replaceAll('\\,', ',');
+  return text.replace(/\\([\\,;nN])/g, (_, value: string) => value.toLowerCase() === 'n' ? '\n' : value);
+}
+
+function durationMilliseconds(value: string): number | undefined {
+  const match = /^\+?P(?:(\d+)W|(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?(?:(\d+)S)?)?)$/.exec(value);
+  if (!match || !match.slice(1).some(Boolean)) return undefined;
+  const [weeks, days, hours, minutes, seconds] = match.slice(1).map((part) => Number(part || 0));
+  return ((((weeks * 7 + days) * 24 + hours) * 60 + minutes) * 60 + seconds) * 1000;
 }
 
 export function generateVCalendar(
@@ -176,7 +215,8 @@ ${
 ORGANIZER;CN=:mailto:${calendarEvent.organizerEmail}
 SUMMARY:${getSafelyEscapedTextForVCalendar(calendarEvent.title)}
 TRANSP:${calendarEvent.transparency.toUpperCase()}
-UID:${calendarEvent.uid}
+${calendarEvent.status ? `STATUS:${VCALENDAR_EVENT_STATUSES[calendarEvent.status]}` : ''}
+UID:${getSafelyEscapedTextForVCalendar(calendarEvent.uid || '')}
 ${calendarEvent.isRecurring && calendarEvent.recurringRrule ? `RRULE:${calendarEvent.recurringRrule}` : ''}
 ${calendarEvent.sequence && calendarEvent.sequence > 0 ? `SEQUENCE:${calendarEvent.sequence}` : 'SEQUENCE:0'}
 CREATED:${getVCalendarDate(createdDate)}
@@ -187,7 +227,7 @@ ${
       : ''
   }
 ${calendarEvent.location ? `LOCATION:${getSafelyEscapedTextForVCalendar(calendarEvent.location)}` : ''}
-${calendarEvent.eventUrl ? `URL:${getSafelyEscapedTextForVCalendar(calendarEvent.eventUrl)}` : ''}
+${calendarEvent.eventUrl ? `URL:${calendarEvent.eventUrl.replace(/[\r\n]/g, encodeURIComponent)}` : ''}
 ${
     calendarEvent.attendees?.map((attendee) =>
       `ATTENDEE;PARTSTAT=${getVCalendarAttendeeStatus(attendee.status)};CN=${
@@ -215,11 +255,23 @@ END:VEVENT`;
   return vEventText.split('\n').map((line) => line.trimEnd()).filter(Boolean).join('\n');
 }
 
+function editedDateProperty(name: 'DTSTART' | 'DTEND', date: Date, allDay: boolean, source = ''): string {
+  const value = getVCalendarDate(date);
+  if (allDay) return name + ';VALUE=DATE:' + value.slice(0, 8);
+
+  const separator = source.lastIndexOf(':');
+  const original = source.slice(separator + 1);
+  // The form edits the original wall-clock fields. Keep their timezone when writing them back.
+  if (!original.includes('T')) return name + ':' + value;
+  const parameters = source.slice(source.search(/[:;]/), separator);
+  return name + parameters + ':' + value + (original.endsWith('Z') ? 'Z' : '');
+}
+
 export function updateIcs(
   ics: string,
   event: CalendarEvent,
 ): string {
-  const lines = ics.split('\n').map((line) => line.trimEnd()).filter(Boolean);
+  const lines = unfoldCalendarLines(ics);
 
   let replacedTitle = false;
   let replacedStartDate = false;
@@ -230,15 +282,30 @@ export function updateIcs(
   let replacedLocation = false;
   let replacedTransparency = false;
   let replacedLastModified = false;
-  let hasFoundFirstEventLine = false;
+  let start = lines.indexOf('BEGIN:VEVENT');
+  let end = lines.indexOf('END:VEVENT', start);
+  if (start < 0 || end < 0) throw new Error('Missing VEVENT');
+  // Detached occurrences may precede the master in calendars written by other clients.
+  for (let from = start, to = end; from >= 0 && to >= 0;) {
+    if (!lines.slice(from + 1, to).some((line) => /^RECURRENCE-ID[:;]/i.test(line))) {
+      start = from;
+      end = to;
+      break;
+    }
+    from = lines.indexOf('BEGIN:VEVENT', to + 1);
+    to = lines.indexOf('END:VEVENT', from);
+  }
+  let depth = 0;
+  const eventLines = lines.slice(start + 1, end);
+  const originalStart = eventLines.find((line) => /^DTSTART[:;]/.test(line));
   const lastModifiedDate = new Date();
-
-  const updatedIcsLines = lines.map((line) => {
-    // Skip everything until finding the first event
-    if (!hasFoundFirstEventLine) {
-      hasFoundFirstEventLine = line.startsWith('BEGIN:VEVENT');
+  const updatedIcsLines = eventLines.map((line) => {
+    if (line.startsWith('END:')) {
+      depth--;
       return line;
     }
+    if (line.startsWith('BEGIN:')) depth++;
+    if (depth) return line;
 
     if (line.startsWith('SUMMARY:') && event.title && !replacedTitle) {
       replacedTitle = true;
@@ -247,23 +314,33 @@ export function updateIcs(
 
     if ((line.startsWith('DTSTART:') || line.startsWith('DTSTART;')) && event.startDate && !replacedStartDate) {
       replacedStartDate = true;
-      if (event.isAllDay) {
-        return `DTSTART;VALUE=DATE:${getVCalendarDate(event.startDate).substring(0, 8)}`;
-      }
-      return `DTSTART:${getVCalendarDate(event.startDate)}`;
+      return editedDateProperty('DTSTART', event.startDate, event.isAllDay, line);
     }
 
-    if ((line.startsWith('DTEND:') || line.startsWith('DTEND;')) && event.endDate && !replacedEndDate) {
+    if (
+      (line.startsWith('DTEND:') || line.startsWith('DTEND;') || line.startsWith('DURATION:')) && event.endDate &&
+      !replacedEndDate
+    ) {
       replacedEndDate = true;
-      if (event.isAllDay) {
-        return `DTEND;VALUE=DATE:${getVCalendarDate(event.endDate).substring(0, 8)}`;
+      if (line.startsWith('DURATION:') && originalStart) {
+        const wasAllDay = /:\d{8}$/.test(originalStart);
+        const length = durationMilliseconds(line.slice('DURATION:'.length));
+        const expectedEnd = length === undefined ? undefined : new Date(event.startDate).getTime() + length;
+        if (wasAllDay === Boolean(event.isAllDay) && new Date(event.endDate).getTime() === expectedEnd) {
+          return line;
+        }
       }
-      return `DTEND:${getVCalendarDate(event.endDate)}`;
+      return editedDateProperty(
+        'DTEND',
+        event.endDate,
+        event.isAllDay,
+        line.startsWith('DTEND') ? line : originalStart,
+      );
     }
 
     if (line.startsWith('STATUS:') && event.status && !replacedStatus) {
       replacedStatus = true;
-      return `STATUS:${getSafelyEscapedTextForVCalendar(event.status)}`;
+      return `STATUS:${VCALENDAR_EVENT_STATUSES[event.status]}`;
     }
 
     if (line.startsWith('DESCRIPTION:') && event.description && !replacedDescription) {
@@ -273,7 +350,7 @@ export function updateIcs(
 
     if (line.startsWith('URL:') && event.eventUrl && !replacedEventUrl) {
       replacedEventUrl = true;
-      return `URL:${getSafelyEscapedTextForVCalendar(event.eventUrl)}`;
+      return `URL:${event.eventUrl.replace(/[\r\n]/g, encodeURIComponent)}`;
     }
 
     if (line.startsWith('LOCATION:') && event.location && !replacedLocation) {
@@ -294,32 +371,39 @@ export function updateIcs(
     return line;
   });
 
-  // Find last line with END:VEVENT, extract it and what's after it
-  const endLineIndex = updatedIcsLines.findIndex((line) => line.startsWith('END:VEVENT'));
-  const endLines = updatedIcsLines.splice(endLineIndex, updatedIcsLines.length - endLineIndex);
+  if (!replacedEndDate && event.endDate && replacedStartDate) {
+    const impliedEnd = new Date(event.startDate).getTime() + (event.isAllDay ? 86_400_000 : 0);
+    if (new Date(event.endDate).getTime() !== impliedEnd) {
+      const startIndex = updatedIcsLines.findIndex((line) => /^DTSTART[:;]/.test(line));
+      updatedIcsLines.splice(
+        startIndex + 1,
+        0,
+        editedDateProperty('DTEND', event.endDate, event.isAllDay, originalStart),
+      );
+    }
+  }
+
+  if (!replacedStatus && event.status) {
+    updatedIcsLines.push(`STATUS:${VCALENDAR_EVENT_STATUSES[event.status]}`);
+  }
 
   if (!replacedDescription && event.description) {
     updatedIcsLines.push(`DESCRIPTION:${getSafelyEscapedTextForVCalendar(event.description)}`);
   }
 
   if (!replacedEventUrl && event.eventUrl) {
-    updatedIcsLines.push(`URL:${getSafelyEscapedTextForVCalendar(event.eventUrl)}`);
+    updatedIcsLines.push(`URL:${event.eventUrl.replace(/[\r\n]/g, encodeURIComponent)}`);
   }
 
   if (!replacedLocation && event.location) {
     updatedIcsLines.push(`LOCATION:${getSafelyEscapedTextForVCalendar(event.location)}`);
   }
 
-  // Put the final lines back
-  updatedIcsLines.push(...endLines);
-
-  const updatedIcs = updatedIcsLines.map((line) => line.trimEnd()).filter(Boolean).join('\n');
-
-  return updatedIcs;
+  return [...lines.slice(0, start + 1), ...updatedIcsLines, ...lines.slice(end)].join('\n');
 }
 
 export function parseIcsDate(date: string): Date {
-  const [dateInfo, hourInfo] = date.split('T');
+  const [dateInfo, hourInfo = '000000'] = date.split('T');
 
   const year = dateInfo.substring(0, 4);
   const month = dateInfo.substring(4, 6);
@@ -335,29 +419,22 @@ export function parseIcsDate(date: string): Date {
 type VCalendarVersion = '1.0' | '2.0';
 
 export function parseVCalendar(text: string): CalendarEvent[] {
-  // Lines that start with a space should be moved to the line above them, as it's the same field/value to parse
-  const lines = text.split('\n').reduce((previousLines, currentLine) => {
-    if (currentLine.startsWith(' ')) {
-      previousLines[previousLines.length - 1] = `${previousLines[previousLines.length - 1]} ${
-        currentLine.substring(1).replaceAll('\r', '')
-      }`;
-    } else {
-      previousLines.push(currentLine.replaceAll('\r', ''));
-    }
-
-    return previousLines;
-  }, [] as string[]).map((line) => line.trimEnd()).filter(Boolean);
+  const lines = unfoldCalendarLines(text);
+  const components: string[] = [];
+  let duration: number | undefined;
 
   const partialCalendarEvents: Partial<CalendarEvent>[] = [];
 
   let partialCalendarEvent: Partial<CalendarEvent> = {};
   let partialCalendarReminder: Partial<CalendarEventReminder> = {};
   let vCalendarVersion: VCalendarVersion = '2.0';
-  const partialRecurringMasterEvent: Pick<CalendarEvent, 'uid'> = {};
 
   // Loop through every line
   for (const line of lines) {
-    // Start new vCard version
+    if (line.startsWith('BEGIN:')) components.push(line.slice(6));
+    if (line.startsWith('END:')) components.pop();
+
+    // Start new calendar
     if (line.startsWith('BEGIN:VCALENDAR')) {
       vCalendarVersion = '2.0';
       continue;
@@ -365,13 +442,23 @@ export function parseVCalendar(text: string): CalendarEvent[] {
 
     // Start new event
     if (line.startsWith('BEGIN:VEVENT')) {
+      duration = undefined;
       partialCalendarEvent = {};
       continue;
     }
 
     // Finish event
     if (line.startsWith('END:VEVENT')) {
+      if (partialCalendarEvent.recurrenceId && partialCalendarEvent.uid) {
+        partialCalendarEvent.recurrenceMasterUid = partialCalendarEvent.uid;
+        partialCalendarEvent.uid += `:${partialCalendarEvent.recurrenceId}`;
+      }
+      if (partialCalendarEvent.startDate && !partialCalendarEvent.endDate) {
+        const length = duration ?? (partialCalendarEvent.isAllDay ? 86_400_000 : 0);
+        partialCalendarEvent.endDate = new Date(partialCalendarEvent.startDate.getTime() + length);
+      }
       partialCalendarEvents.push(partialCalendarEvent);
+      partialCalendarEvent = {};
       continue;
     }
 
@@ -412,14 +499,26 @@ export function parseVCalendar(text: string): CalendarEvent[] {
       vCalendarVersion = '2.0';
     }
 
-    if (line.startsWith('UID:')) {
-      const uid = line.replace('UID:', '').trim();
+    const component = components.at(-1);
+    if (component !== 'VEVENT' && component !== 'VALARM') continue;
+    if (component === 'VEVENT' && /^RDATE[:;]/i.test(line)) {
+      partialCalendarEvent.isRecurring = true;
+      continue;
+    }
+    if (component === 'VEVENT' && line.startsWith('DURATION:')) {
+      duration = durationMilliseconds(line.slice('DURATION:'.length));
+      continue;
+    }
+
+    const uidProperty = /^UID(?:;(?:[^":]|"[^"]*")*)?:(.*)$/i.exec(line);
+    if (uidProperty) {
+      const uid = getSafelyUnescapedTextFromVCalendar(uidProperty[1]);
 
       if (!uid) {
         continue;
       }
 
-      if (Object.keys(partialCalendarReminder).length > 0) {
+      if (component === 'VALARM') {
         partialCalendarReminder.uid = uid;
 
         continue;
@@ -430,20 +529,13 @@ export function parseVCalendar(text: string): CalendarEvent[] {
       continue;
     }
 
-    if (line.startsWith('RECURRENCE-ID:')) {
-      const recurrenceId = line.replace('RECURRENCE-ID:', '').trim();
+    if (line.startsWith('RECURRENCE-ID:') || line.startsWith('RECURRENCE-ID;')) {
+      const recurrenceId = line.substring(line.indexOf(':') + 1).trim();
 
       if (!recurrenceId) {
         continue;
       }
 
-      // If we haven't found the master event yet, use the current event as the master (the UID from the ICS will be the master's, and the same for all instances)
-      if (Object.keys(partialRecurringMasterEvent).length === 0) {
-        partialRecurringMasterEvent.uid = partialCalendarEvent.uid;
-      }
-
-      partialCalendarEvent.recurrenceMasterUid = partialCalendarEvent.uid || partialRecurringMasterEvent.uid;
-      partialCalendarEvent.uid = `${partialCalendarEvent.recurrenceMasterUid}:${recurrenceId}`;
       partialCalendarEvent.isRecurring = true;
       partialCalendarEvent.recurrenceId = recurrenceId;
 
@@ -457,7 +549,7 @@ export function parseVCalendar(text: string): CalendarEvent[] {
         continue;
       }
 
-      if (Object.keys(partialCalendarReminder).length > 0) {
+      if (component === 'VALARM') {
         partialCalendarReminder.description = description;
 
         continue;
@@ -469,7 +561,7 @@ export function parseVCalendar(text: string): CalendarEvent[] {
     }
 
     if (line.startsWith('SUMMARY:')) {
-      const title = getSafelyUnescapedTextFromVCalendar((line.split('SUMMARY:')[1] || '').trim());
+      const title = getSafelyUnescapedTextFromVCalendar(line.slice('SUMMARY:'.length).trim());
 
       if (!title) {
         continue;
@@ -481,7 +573,8 @@ export function parseVCalendar(text: string): CalendarEvent[] {
     }
 
     if (line.startsWith('URL:')) {
-      const eventUrl = getSafelyUnescapedTextFromVCalendar((line.split('URL:')[1] || '').trim());
+      // Older versions wrote URI commas using iCalendar TEXT escaping.
+      const eventUrl = line.slice('URL:'.length).trim().replaceAll('\\,', ',');
 
       if (!eventUrl) {
         continue;
@@ -505,16 +598,17 @@ export function parseVCalendar(text: string): CalendarEvent[] {
     }
 
     if (line.startsWith('DTSTART:') || line.startsWith('DTSTART;')) {
-      const startDateInfo = line.split(':')[1] || '';
+      const startDateInfo = line.slice(line.lastIndexOf(':') + 1);
       const startDate = parseIcsDate(startDateInfo);
 
+      if (/^\d{8}$/.test(startDateInfo)) partialCalendarEvent.isAllDay = true;
       partialCalendarEvent.startDate = startDate;
 
       continue;
     }
 
     if (line.startsWith('DTEND:') || line.startsWith('DTEND;')) {
-      const endDateInfo = line.split(':')[1] || '';
+      const endDateInfo = line.slice(line.lastIndexOf(':') + 1);
       const endDate = parseIcsDate(endDateInfo);
 
       partialCalendarEvent.endDate = endDate;
@@ -538,6 +632,16 @@ export function parseVCalendar(text: string): CalendarEvent[] {
         .toLowerCase() as CalendarEvent['transparency'];
 
       partialCalendarEvent.transparency = transparency;
+
+      continue;
+    }
+
+    if (line.startsWith('STATUS:')) {
+      const status = line.replace('STATUS:', '').trim().toUpperCase();
+      partialCalendarEvent.status = (Object.keys(VCALENDAR_EVENT_STATUSES) as NonNullable<CalendarEvent['status']>[])
+        .find((eventStatus) =>
+          VCALENDAR_EVENT_STATUSES[eventStatus] === status || eventStatus.toUpperCase() === status
+        );
 
       continue;
     }
@@ -661,8 +765,8 @@ export function getWeeksForMonth(date: Date): { date: Date; isSameMonth: boolean
   const year = date.getUTCFullYear();
   const month = date.getUTCMonth();
 
-  const firstOfMonth = new Date(year, month, 1);
-  const lastOfMonth = new Date(year, month + 1, 0);
+  const firstOfMonth = new Date(Date.UTC(year, month, 1));
+  const lastOfMonth = new Date(Date.UTC(year, month + 1, 0));
 
   const daysToShow = firstOfMonth.getUTCDay() + (firstOfMonth.getUTCDay() === 0 ? 6 : -1) + lastOfMonth.getUTCDate();
 
@@ -730,6 +834,11 @@ export function getDaysForWeek(
   }
 
   return days;
+}
+
+// Calendar cells use inclusive bounds. A zero-duration event belongs to the cell containing its start.
+export function calendarDisplayEnd(event: CalendarEvent): Date {
+  return new Date(Math.max(new Date(event.startDate).getTime(), new Date(event.endDate).getTime() - 1));
 }
 
 export function getCalendarEventStyle(

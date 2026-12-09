@@ -192,10 +192,8 @@ export default function Contacts({
             throw new Error(`Failed to import contact. ${response.statusText} ${await response.text()}`);
           }
           const result = await response.json();
-          if (!result.success) {
-            throw new Error('Failed to import contact!');
-          }
           contacts.value = [...result.contacts];
+          if (!result.success) alert('Some contacts could not be imported. Existing contacts were kept.');
         } catch (error) {
           console.error(error);
         }
@@ -366,7 +364,7 @@ export default function Contacts({
   }, h("td", {
     class: "flex gap-3 px-6 py-4 font-normal text-white"
   }, h("a", {
-    href: `/contacts/${contact.uid}?addressBookId=${selectedAddressBookId.value}`
+    href: `/contacts/${encodeURIComponent(contact.uid)}?addressBookId=${encodeURIComponent(selectedAddressBookId.value)}`
   }, contact.firstName)), h("td", {
     class: "px-6 py-4 text-slate-200"
   }, contact.lastName), h("td", {

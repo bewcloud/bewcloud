@@ -1,8 +1,10 @@
-import { assertEquals, assertMatch } from '@std/assert';
+import { assertEquals, assertMatch, assertRejects } from '@std/assert';
 import { join } from '@std/path';
+import xml2js from 'xml2js';
 
 import { AppConfig } from '/lib/config.ts';
 import { User } from '/lib/types.ts';
+import routes from '/routes.ts';
 
 import davPage from './dav.ts';
 
@@ -554,4 +556,142 @@ Deno.test('that PROPFIND with an invalid empty namespace declaration returns 400
   });
 
   assertEquals(response.status, 400);
+});
+
+async function getRcloneListing(filePath: string, user: User, depth: '0' | '1' = '1') {
+  // rclone's Fastmail backend sends an empty PROPFIND body.
+  const response = await callDav('PROPFIND', filePath, user, { headers: { depth } });
+  assertEquals(response.status, 207);
+  const { multistatus } = await xml2js.parseStringPromise(await response.text(), {
+    tagNameProcessors: [xml2js.processors.stripPrefix],
+    xmlns: true,
+  });
+  assertEquals(multistatus.$ns.uri, 'DAV:');
+  const properties: Record<string, any> = {};
+  for (const { href, propstat } of multistatus.response) {
+    const path = decodeURIComponent(new URL(href[0]._, 'http://localhost:8000').pathname);
+    assertEquals(Object.hasOwn(properties, path), false, `Duplicate PROPFIND entry for ${path}`);
+    for (const { prop, status } of propstat) {
+      if (status[0]._ === 'HTTP/1.1 200 OK') properties[path] = prop[0];
+    }
+  }
+  return properties;
+}
+
+Deno.test('that an empty rclone PROPFIND lists encoded paths, file sizes and modification times', async () => {
+  const { user, userRootPath } = await setUpUser();
+  await Deno.mkdir(join(userRootPath, "Band's demos"));
+  const file = join(userRootPath, "Band's demos", 'mix #1.txt');
+  await Deno.writeTextFile(file, 'música');
+  const modified = new Date('2025-10-17T19:41:00Z');
+  await Deno.utime(file, modified, modified);
+
+  const properties = await getRcloneListing('Band%27s%20demos', user);
+  const folder = "/dav/Band's demos/";
+  const track = folder + 'mix #1.txt';
+  assertEquals(Object.keys(properties).sort(), [folder, track]);
+  assertEquals(properties[folder].resourcetype[0].collection[0].$ns.uri, 'DAV:');
+  assertEquals(properties[track].resourcetype[0].collection, undefined);
+  assertEquals(properties[track].getcontentlength[0]._, '7');
+  assertEquals(properties[track].getlastmodified[0]._, modified.toUTCString());
+});
+
+Deno.test('that rclone can walk nested WebDAV collections one level at a time', async () => {
+  const { user, userRootPath } = await setUpUser();
+  const sessionDir = join(userRootPath, 'Studio', 'Session #1');
+  await Deno.mkdir(join(sessionDir, 'Empty'), { recursive: true });
+  await Deno.writeTextFile(join(sessionDir, 'take.txt'), 'first take');
+
+  const studio = '/dav/Studio/';
+  const session = studio + 'Session #1/';
+  const sessionPath = 'Studio/Session%20%231';
+  const parent = await getRcloneListing('Studio', user);
+  assertEquals(Object.keys(parent).sort(), [studio, session]);
+  assertEquals(parent[session].resourcetype[0].collection[0].$ns.uri, 'DAV:');
+
+  assertEquals(Object.keys(await getRcloneListing(sessionPath, user, '0')), [session]);
+  const children = await getRcloneListing(sessionPath + '/', user);
+  assertEquals(Object.keys(children).sort(), [session, session + 'Empty/', session + 'take.txt']);
+  assertEquals(children[session + 'Empty/'].resourcetype[0].collection[0].$ns.uri, 'DAV:');
+  assertEquals(Object.keys(await getRcloneListing(sessionPath + '/Empty/', user)), [session + 'Empty/']);
+});
+
+function isRcloneInstalled(): boolean {
+  try {
+    new Deno.Command('rclone', { args: ['version'], stdout: 'null', stderr: 'null' }).outputSync();
+    return true;
+  } catch (error) {
+    if (error instanceof Deno.errors.NotFound) return false;
+    throw error;
+  }
+}
+
+Deno.test({
+  name: 'that rclone bisync propagates file changes and nested directory renames across runs',
+  ignore: !isRcloneInstalled(),
+  fn: async () => {
+    const { user, userRootPath } = await setUpUser();
+    const workspace = await Deno.makeTempDir();
+    try {
+      const local = join(workspace, 'local');
+      const remote = join(userRootPath, "Band's demos");
+      const drafts = join('Drafts', 'Session #1');
+      const masters = join('Masters', 'Session #1');
+      const renamedDrafts = join('Drafts', 'Session #2');
+      await Deno.mkdir(join(local, drafts), { recursive: true });
+      await Deno.mkdir(join(remote, masters), { recursive: true });
+      await Deno.writeTextFile(join(local, drafts, 'take.txt'), 'rough cut');
+      await Deno.writeTextFile(join(remote, masters, 'take.txt'), 'master');
+      await Deno.writeTextFile(join(local, 'lyrics.txt'), 'verse');
+      await Deno.writeTextFile(join(remote, 'mix #1.txt'), 'demo');
+
+      await using server = Deno.serve({ hostname: '127.0.0.1', port: 0, onListen() {} }, (request) => {
+        const match = routes.dav.pattern.exec(request.url);
+        return match
+          ? davPage.catchAll!({ request, match, user, isRunningLocally: true })
+          : new Response(null, { status: 404 });
+      });
+      const bisync = async (...flags: string[]) => {
+        const { code, stderr } = await new Deno.Command('rclone', {
+          args: [
+            'bisync',
+            '-vc',
+            ":webdav:/Band's demos/",
+            local,
+            ...flags,
+            `--webdav-url=http://127.0.0.1:${server.addr.port}/dav/`,
+            '--webdav-vendor=fastmail',
+            '--config=',
+            `--workdir=${join(workspace, 'bisync')}`,
+            '--retries=1',
+            '--low-level-retries=1',
+          ],
+          clearEnv: true,
+          env: { PATH: Deno.env.get('PATH')!, HOME: workspace },
+          signal: AbortSignal.timeout(30_000),
+        }).output();
+        assertEquals(code, 0, new TextDecoder().decode(stderr));
+      };
+
+      await bisync('--resync');
+      assertEquals(await Deno.readTextFile(join(remote, 'lyrics.txt')), 'verse');
+      assertEquals(await Deno.readTextFile(join(local, 'mix #1.txt')), 'demo');
+      assertEquals(await Deno.readTextFile(join(remote, drafts, 'take.txt')), 'rough cut');
+      assertEquals(await Deno.readTextFile(join(local, masters, 'take.txt')), 'master');
+
+      await Deno.rename(join(local, drafts), join(local, renamedDrafts));
+      await Deno.writeTextFile(join(remote, masters, 'take.txt'), 'remastered');
+      await Deno.writeTextFile(join(remote, 'mix #1.txt'), 'final mix');
+      await Deno.remove(join(local, 'lyrics.txt'));
+      await bisync();
+      assertEquals(await Deno.readTextFile(join(local, 'mix #1.txt')), 'final mix');
+      await assertRejects(() => Deno.stat(join(remote, 'lyrics.txt')), Deno.errors.NotFound);
+      assertEquals(await Deno.readTextFile(join(remote, renamedDrafts, 'take.txt')), 'rough cut');
+      await assertRejects(() => Deno.stat(join(remote, drafts, 'take.txt')), Deno.errors.NotFound);
+      assertEquals(await Deno.readTextFile(join(local, masters, 'take.txt')), 'remastered');
+    } finally {
+      await Deno.remove(workspace, { recursive: true });
+      await Deno.remove(userRootPath, { recursive: true });
+    }
+  },
 });

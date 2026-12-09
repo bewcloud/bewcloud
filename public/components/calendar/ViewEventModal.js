@@ -77,9 +77,9 @@ export default function ViewEventModal({
   }, h("button", {
     type: "button",
     class: "px-5 py-2 bg-slate-600 hover:bg-red-600 text-white cursor-pointer rounded-md",
-    onClick: () => onClickDelete(calendarEvent.uid)
+    onClick: () => onClickDelete(calendarEvent)
   }, "Delete"), h("a", {
-    href: `/calendar/${calendarEvent.uid}?calendarId=${calendar.uid}`,
+    href: `/calendar/${encodeURIComponent(calendarEvent.recurrenceMasterUid || calendarEvent.uid)}?calendarId=${encodeURIComponent(calendar.uid)}`,
     class: "px-5 py-2 bg-slate-600 hover:bg-slate-500 text-white cursor-pointer rounded-md",
     target: "_blank"
   }, "Edit"), h("button", {

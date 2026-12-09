@@ -1,4 +1,4 @@
-import { getCalendarEventStyle, getWeeksForMonth } from '/public/ts/utils/calendar.ts';
+import { calendarDisplayEnd, getCalendarEventStyle, getWeeksForMonth } from '/public/ts/utils/calendar.ts';
 export default function CalendarViewWeek({
   startDate,
   visibleCalendars,
@@ -50,7 +50,7 @@ export default function CalendarViewWeek({
     const isToday = today === shortIsoDate;
     const dayEvents = calendarEvents.filter(calendarEvent => {
       const eventStartDate = new Date(calendarEvent.startDate);
-      const eventEndDate = new Date(calendarEvent.endDate);
+      const eventEndDate = calendarDisplayEnd(calendarEvent);
       if (eventStartDate >= startDayDate && eventEndDate <= endDayDate) {
         return true;
       }

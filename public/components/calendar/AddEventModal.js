@@ -98,7 +98,7 @@ export default function AddEventModal({
     value: newEvent.value?.startDate ? new Date(newEvent.value.startDate).toISOString().substring(0, 16) : '',
     onInput: event => newEvent.value = {
       ...newEvent.value,
-      startDate: new Date(event.currentTarget.value)
+      startDate: new Date(event.currentTarget.valueAsNumber)
     }
   }), h("aside", {
     class: "text-sm text-slate-400 p-2 "
@@ -115,7 +115,7 @@ export default function AddEventModal({
     value: newEvent.value?.endDate ? new Date(newEvent.value.endDate).toISOString().substring(0, 16) : '',
     onInput: event => newEvent.value = {
       ...newEvent.value,
-      endDate: new Date(event.currentTarget.value)
+      endDate: new Date(event.currentTarget.valueAsNumber)
     }
   }), h("aside", {
     class: "text-sm text-slate-400 p-2 "

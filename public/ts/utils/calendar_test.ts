@@ -1,8 +1,14 @@
-import { assertEquals, assertMatch } from '@std/assert';
+import { assertEquals, assertMatch, assertStringIncludes } from '@std/assert';
+import { h } from 'preact';
+import { renderToString } from 'preact-render-to-string';
+
+import CalendarViewMonth from '/components/calendar/CalendarViewMonth.tsx';
+import CalendarViewDay from '/components/calendar/CalendarViewDay.tsx';
 
 import { Calendar, CalendarEvent } from '/lib/models/calendar.ts';
 import {
   CALENDAR_COLOR_OPTIONS,
+  calendarResources,
   convertRRuleToWords,
   generateVCalendar,
   generateVEvent,
@@ -12,11 +18,47 @@ import {
   getDaysForWeek,
   getIdFromVEvent,
   getWeeksForMonth,
+  parseCalendarInputDate,
   parseIcsDate,
   parseVCalendar,
   splitTextIntoVEvents,
   updateIcs,
 } from './calendar.ts';
+
+Deno.test('calendar imports keep a series and its exceptions in one complete DAV resource', () => {
+  const zone = 'BEGIN:VTIMEZONE\nTZID:Europe/Lisbon\nEND:VTIMEZONE';
+  const event = 'BEGIN:VEVENT\nUID:work\nDTSTART;TZID=Europe/Lisbon:20260915T120000\nEND:VEVENT';
+  const moved = event.replace('UID:work', 'UID:work\nRECURRENCE-ID:20260916T110000Z');
+  const other = 'BEGIN:VEVENT\nUID:other\nDTSTART:20260915T120000Z\nEND:VEVENT';
+  const file = ['BEGIN:VCALENDAR', zone, event, moved, other, 'END:VCALENDAR'];
+  const resources = Array.from(calendarResources(file.join('\n')));
+  assertEquals(resources.length, 2);
+  assertStringIncludes(resources[0], 'BEGIN:VCALENDAR\r\nVERSION:2.0');
+  assertStringIncludes(resources[0], zone.replaceAll('\n', '\r\n'));
+  assertEquals(splitTextIntoVEvents(resources[0]), [event, moved]);
+  assertEquals(splitTextIntoVEvents(resources[1]), [other]);
+  assertEquals(resources[1].includes('VTIMEZONE'), false);
+});
+
+Deno.test('calendar form dates and status survive an edit', () => {
+  const ics = 'BEGIN:VEVENT\nUID:meeting\nDTSTART:20260915T120000Z\nDTEND:20260915T130000Z\nEND:VEVENT';
+  const startDate = parseCalendarInputDate('2026-09-15T12:15');
+  const updated = updateIcs(ics, { ...parseVCalendar(ics)[0], startDate, status: 'pending' });
+  assertStringIncludes(updated, 'DTSTART:20260915T121500Z');
+  assertStringIncludes(updated, 'STATUS:TENTATIVE');
+  assertEquals(parseVCalendar(updated)[0].status, 'pending');
+});
+
+Deno.test('adding a master event status preserves a recurring exception status', () => {
+  const master =
+    `BEGIN:VEVENT\nUID:recurring\nSUMMARY:Master\nDTSTART:20260930T150000\nDTEND:20260930T160000\nEND:VEVENT`;
+  const exception = `BEGIN:VEVENT\nUID:recurring\nRECURRENCE-ID:20261001T150000\nSTATUS:CANCELLED\nEND:VEVENT`;
+  const ics = `BEGIN:VCALENDAR\nVERSION:2.0\n${master}\n${exception}\nEND:VCALENDAR`;
+  const updated = updateIcs(ics, { ...parseVCalendar(ics)[0], status: 'pending' });
+
+  assertEquals(parseVCalendar(updated).map((event) => event.status), ['pending', 'canceled']);
+  assertStringIncludes(updated, exception);
+});
 
 Deno.test('that getColorAsHex works', () => {
   const tests: { input: string; expected: string | undefined }[] = [
@@ -186,16 +228,31 @@ Deno.test('that getDateRangeForCalendarView works', () => {
   const baseDate = '2025-01-15';
 
   const dayRange = getDateRangeForCalendarView(baseDate, 'day');
-  assertEquals(dayRange.start.getDate(), 14); // Previous day
-  assertEquals(dayRange.end.getDate(), 16); // Next day
+  assertEquals(dayRange, { start: new Date('2025-01-14'), end: new Date('2025-01-17') });
 
   const weekRange = getDateRangeForCalendarView(baseDate, 'week');
-  assertEquals(weekRange.start.getDate(), 8); // 7 days before
-  assertEquals(weekRange.end.getDate(), 22); // 7 days after
+  assertEquals(weekRange, { start: new Date('2025-01-12'), end: new Date('2025-01-21') });
 
-  const monthRange = getDateRangeForCalendarView(baseDate, 'month');
-  assertEquals(monthRange.start.getDate(), 8); // 7 days before
-  assertEquals(monthRange.end.getDate(), 15); // 31 days after (wraps to next month)
+  const monthRange = getDateRangeForCalendarView('2026-06-30', 'month');
+  assertEquals(monthRange, { start: new Date('2026-05-31'), end: new Date('2026-07-07') });
+});
+
+Deno.test('a midnight event without an end belongs only to its starting day and hour', () => {
+  const calendarEvents = parseVCalendar(
+    'BEGIN:VEVENT\nUID:midnight\nSUMMARY:Midnight reminder\nDTSTART:20260915T000000Z\nEND:VEVENT',
+  );
+  const props = {
+    startDate: new Date('2026-09-15'),
+    visibleCalendars: [],
+    calendarEvents,
+    timezoneId: 'UTC',
+    onClickAddEvent() {},
+    onClickOpenEvent() {},
+  };
+  const count = (html: string) => html.split('Midnight reminder').length - 1;
+  assertEquals(count(renderToString(h(CalendarViewMonth, props))), 1);
+  assertEquals(count(renderToString(h(CalendarViewDay, props))), 1);
+  assertEquals(count(renderToString(h(CalendarViewDay, { ...props, startDate: new Date('2026-09-14') }))), 0);
 });
 
 Deno.test('that generateVEvent works', () => {
@@ -447,8 +504,8 @@ END:VEVENT`,
       expected: `BEGIN:VEVENT
 UID:test-123
 SUMMARY:Updated Title
-DTSTART:20250116T100000
-DTEND:20250116T110000
+DTSTART:20250116T100000Z
+DTEND:20250116T110000Z
 DESCRIPTION:New description
 URL:https://updated.com
 LOCATION:New location
@@ -1535,8 +1592,8 @@ X-TZINFO:Europe/Lisbon[2025b]
 END:VTIMEZONE
 BEGIN:VEVENT
 UID:99e15556-fd88-4cb9-818e-fcbf853bc443
-DTSTART:20250720T090000
-DTEND:20250720T100000
+DTSTART;TZID=Europe/Lisbon:20250720T090000
+DTEND;TZID=Europe/Lisbon:20250720T100000
 CREATED:20250720T075329Z
 DTSTAMP:20250720T075414Z
 RRULE:FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;UNTIL=20250817T080000Z
@@ -1794,8 +1851,8 @@ Deno.test('that getDaysForWeek works', () => {
 
 Deno.test('that getCalendarEventStyle works', () => {
   const calendars: Calendar[] = [
-    { url: 'cal-1', isVisible: true, uid: 'cal-1', name: 'Calendar 1', calendarColor: '#B51E1F' },
-    { url: 'cal-2', isVisible: true, uid: 'cal-2', name: 'Calendar 2', calendarColor: '#1E3A89' },
+    { url: 'cal-1', isVisible: true, uid: 'cal-1', displayName: 'Calendar 1', calendarColor: '#B51E1F' },
+    { url: 'cal-2', isVisible: true, uid: 'cal-2', displayName: 'Calendar 2', calendarColor: '#1E3A89' },
   ];
 
   const opaqueEvent: CalendarEvent = {
@@ -1917,9 +1974,9 @@ VERSION:2.0
 BEGIN:VEVENT
 UID:test-123
 SUMMARY:Test Event with
- long title
+  long title
 DESCRIPTION:Test description with very
- long text.\\n\\nAnd a new line.
+  long text.\\n\\nAnd a new line.
 DTSTART:20250115T100000Z
 DTEND:20250115T110000Z
 END:VEVENT

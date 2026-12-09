@@ -65,7 +65,8 @@
     "npm:nodemailer@8.0.11": "8.0.11",
     "npm:openid-client@6.8.9": "6.8.9",
     "npm:otpauth@9.5.2": "9.5.2",
-    "npm:tailwindcss@4.3.4": "4.3.4"
+    "npm:tailwindcss@4.3.4": "4.3.4",
+    "npm:xml2js@0.5.0": "0.5.0"
   },
   "jsr": {
     "@b-fuze/deno-dom@0.1.56": {
@@ -2241,7 +2242,8 @@
       "npm:nodemailer@8.0.11",
       "npm:openid-client@6.8.9",
       "npm:otpauth@9.5.2",
-      "npm:tailwindcss@4.3.4"
+      "npm:tailwindcss@4.3.4",
+      "npm:xml2js@0.5.0"
     ]
   }
 }

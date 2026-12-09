@@ -1,8 +1,7 @@
 import page, { RequestHandlerParams } from '/lib/page.ts';
 
 import { CalendarEvent, CalendarEventModel, CalendarModel } from '/lib/models/calendar.ts';
-import { concurrentPromises } from '/public/ts/utils/misc.ts';
-import { getDateRangeForCalendarView, getIdFromVEvent, splitTextIntoVEvents } from '/public/ts/utils/calendar.ts';
+import { calendarResources, getDateRangeForCalendarView } from '/public/ts/utils/calendar.ts';
 import { AppConfig } from '/lib/config.ts';
 
 export interface RequestBody {
@@ -38,26 +37,28 @@ async function post({ request, user }: RequestHandlerParams) {
     return new Response('Not Found', { status: 404 });
   }
 
-  const vEvents = splitTextIntoVEvents(requestBody.icsToImport);
-
-  if (vEvents.length === 0) {
-    return new Response('Not found', { status: 404 });
+  const resources = calendarResources(requestBody.icsToImport);
+  let imported = 0;
+  let failed = 0;
+  async function importEvents() {
+    for (const ics of resources) {
+      try {
+        await CalendarEventModel.create(user!.id, calendar!.uid!, crypto.randomUUID(), ics);
+        imported++;
+      } catch (error) {
+        console.error(error);
+        failed++;
+      }
+    }
   }
-
-  await concurrentPromises(
-    vEvents.map((vEvent) => async () => {
-      const eventId = getIdFromVEvent(vEvent);
-
-      await CalendarEventModel.create(user!.id, calendar.uid!, eventId, vEvent);
-    }),
-    5,
-  );
+  await Promise.all(Array.from({ length: 5 }, importEvents));
+  if (!imported && !failed) return new Response('No events found', { status: 400 });
 
   const dateRange = getDateRangeForCalendarView(requestBody.calendarStartDate, requestBody.calendarView);
 
-  const newCalendarEvents = await CalendarEventModel.list(user!.id, requestBody.calendarIds, dateRange);
+  const newCalendarEvents = await CalendarEventModel.list(user!.id, requestBody.calendarIds, { dateRange });
 
-  const responseBody: ResponseBody = { success: true, newCalendarEvents };
+  const responseBody: ResponseBody = { success: !failed, newCalendarEvents };
 
   return new Response(JSON.stringify(responseBody));
 }

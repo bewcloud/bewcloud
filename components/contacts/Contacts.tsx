@@ -255,11 +255,8 @@ export default function Contacts(
 
           const result = await response.json() as ImportResponseBody;
 
-          if (!result.success) {
-            throw new Error('Failed to import contact!');
-          }
-
           contacts.value = [...result.contacts];
+          if (!result.success) alert('Some contacts could not be imported. Existing contacts were kept.');
         } catch (error) {
           console.error(error);
         }
@@ -480,7 +477,11 @@ export default function Contacts(
             {contacts.value.map((contact) => (
               <tr class='bg-slate-700 hover:bg-slate-600 group'>
                 <td class='flex gap-3 px-6 py-4 font-normal text-white'>
-                  <a href={`/contacts/${contact.uid}?addressBookId=${selectedAddressBookId.value}`}>
+                  <a
+                    href={`/contacts/${encodeURIComponent(contact.uid!)}?addressBookId=${
+                      encodeURIComponent(selectedAddressBookId.value!)
+                    }`}
+                  >
                     {contact.firstName}
                   </a>
                 </td>

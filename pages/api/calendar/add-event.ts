@@ -56,13 +56,22 @@ async function post({ request, user }: RequestHandlerParams) {
     uid: eventId,
   };
 
+  if (
+    newEvent.isAllDay && newEvent.startDate.toISOString().slice(0, 10) === newEvent.endDate.toISOString().slice(0, 10)
+  ) {
+    newEvent.endDate.setUTCDate(newEvent.endDate.getUTCDate() + 1);
+  }
+
   const vCalendar = generateVCalendar([newEvent]);
 
   await CalendarEventModel.create(userId, requestBody.calendarId, eventId, vCalendar);
 
-  const dateRange = getDateRangeForCalendarView(requestBody.calendarStartDate, requestBody.calendarView);
+  const dateRange = getDateRangeForCalendarView(
+    requestBody.calendarStartDate,
+    requestBody.calendarView,
+  );
 
-  const newCalendarEvents = await CalendarEventModel.list(userId, requestBody.calendarIds, dateRange);
+  const newCalendarEvents = await CalendarEventModel.list(userId, requestBody.calendarIds, { dateRange });
 
   const responseBody: ResponseBody = { success: true, newCalendarEvents };
 

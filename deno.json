@@ -24,14 +24,13 @@
     "indentWidth": 2,
     "singleQuote": true,
     "proseWrap": "preserve",
-    "exclude": ["README.md", "lib/models/dav.js", "public/css/tailwind.css"]
+    "exclude": ["README.md", "public/css/tailwind.css"]
   },
   "lint": {
     "rules": {
       "tags": ["recommended"],
       "exclude": ["no-explicit-any", "no-window"]
-    },
-    "exclude": ["lib/models/dav.js"]
+    }
   },
   "exclude": ["./node_modules/*", "./public/js/*", "./public/components/*"],
   "compilerOptions": {
@@ -81,6 +80,7 @@
     "openid-client": "npm:openid-client@6.8.9",
     "otpauth": "npm:otpauth@9.5.2",
     "tailwindcss": "npm:tailwindcss@4.3.4",
+    "xml2js": "npm:xml2js@0.5.0",
     "@tailwindcss/cli": "npm:@tailwindcss/cli@4.3.4",
     "@babel/cli": "npm:@babel/cli@7.28.6",
     "@babel/core": "npm:@babel/core@7.29.7",

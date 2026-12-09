@@ -48,11 +48,14 @@ async function post({ request, user }: RequestHandlerParams) {
     return new Response('Not Found', { status: 404 });
   }
 
-  await CalendarEventModel.delete(user!.id, calendarEvent.url);
+  await CalendarEventModel.delete(user!.id, calendarEvent.url, calendarEvent.etag);
 
-  const dateRange = getDateRangeForCalendarView(requestBody.calendarStartDate, requestBody.calendarView);
+  const dateRange = getDateRangeForCalendarView(
+    requestBody.calendarStartDate,
+    requestBody.calendarView,
+  );
 
-  const newCalendarEvents = await CalendarEventModel.list(user!.id, requestBody.calendarIds, dateRange);
+  const newCalendarEvents = await CalendarEventModel.list(user!.id, requestBody.calendarIds, { dateRange });
 
   const responseBody: ResponseBody = { success: true, newCalendarEvents };
 

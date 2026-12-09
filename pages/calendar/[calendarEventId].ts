@@ -2,12 +2,32 @@ import page, { RequestHandlerParams } from '/lib/page.ts';
 
 import { Calendar, CalendarEvent, CalendarEventModel, CalendarModel } from '/lib/models/calendar.ts';
 import { convertFormDataToObject, html, serializeForInlineScript } from '/public/ts/utils/misc.ts';
-import { updateIcs } from '/public/ts/utils/calendar.ts';
+import { parseCalendarInputDate, updateIcs } from '/public/ts/utils/calendar.ts';
 import { getFormDataField } from '/public/ts/utils/form.ts';
 import { formFields } from '/components/calendar/ViewCalendarEvent.tsx';
 import { AppConfig } from '/lib/config.ts';
 import { basicLayoutResponse } from '/lib/utils/layout.tsx';
 import Loading from '/components/Loading.ts';
+
+async function getSelectedEvent(userId: string, calendarId: string, match: URLPatternResult) {
+  const encoded = match.pathname.groups.calendarEventId;
+  if (!encoded) throw new Error('NotFound');
+  let uid: string;
+  try {
+    uid = decodeURIComponent(encoded);
+  } catch {
+    throw new Error('NotFound');
+  }
+  const exact = await CalendarEventModel.get(userId, calendarId, uid);
+  if (exact) return exact;
+
+  // Older editor links appended the occurrence date with an unescaped colon.
+  const legacyMaster = encoded.replace(/:\d{8}(?:T\d{6}Z?)?$/, '');
+  if (legacyMaster !== encoded) {
+    const master = await CalendarEventModel.get(userId, calendarId, decodeURIComponent(legacyMaster));
+    if (master?.isRecurring) return master;
+  }
+}
 
 async function get({ request, user, match, session, isRunningLocally }: RequestHandlerParams) {
   const calendarConfig = await AppConfig.getCalendarConfig();
@@ -20,12 +40,6 @@ async function get({ request, user, match, session, isRunningLocally }: RequestH
     throw new Error('Calendar app is not enabled');
   }
 
-  if (!match.pathname.groups.calendarEventId) {
-    throw new Error('Calendar event ID not found');
-  }
-
-  let { calendarEventId } = match.pathname.groups;
-
   const searchParams = new URL(request.url).searchParams;
   const calendarId = searchParams.get('calendarId') || undefined;
 
@@ -33,12 +47,7 @@ async function get({ request, user, match, session, isRunningLocally }: RequestH
     return new Response('Bad request', { status: 400 });
   }
 
-  // When editing a recurring event, we only allow the master
-  if (calendarEventId.includes(':')) {
-    calendarEventId = calendarEventId.split(':')[0];
-  }
-
-  const calendarEvent = await CalendarEventModel.get(user!.id, calendarId, calendarEventId);
+  const calendarEvent = await getSelectedEvent(user!.id, calendarId, match);
 
   if (!calendarEvent) {
     throw new Error('NotFound');
@@ -70,12 +79,6 @@ async function post({ request, user, match, session, isRunningLocally }: Request
     throw new Error('Calendar app is not enabled');
   }
 
-  if (!match.pathname.groups.calendarEventId) {
-    throw new Error('Calendar event ID not found');
-  }
-
-  const { calendarEventId } = match.pathname.groups;
-
   const searchParams = new URL(request.url).searchParams;
   const calendarId = searchParams.get('calendarId') || undefined;
 
@@ -83,7 +86,7 @@ async function post({ request, user, match, session, isRunningLocally }: Request
     return new Response('Bad request', { status: 400 });
   }
 
-  const calendarEvent = await CalendarEventModel.get(user!.id, calendarId, calendarEventId);
+  const calendarEvent = await getSelectedEvent(user!.id, calendarId, match);
 
   if (!calendarEvent) {
     throw new Error('NotFound');
@@ -98,8 +101,13 @@ async function post({ request, user, match, session, isRunningLocally }: Request
   const updateType = getFormDataField(formData, 'update-type') as 'raw' | 'ui';
 
   calendarEvent.title = getFormDataField(formData, 'title');
-  calendarEvent.startDate = new Date(`${getFormDataField(formData, 'startDate')}:00.000Z`);
-  calendarEvent.endDate = new Date(`${getFormDataField(formData, 'endDate')}:00.000Z`);
+  for (const field of ['startDate', 'endDate'] as const) {
+    const submitted = getFormDataField(formData, field);
+    // The form shows minutes. Preserve stored seconds when that field was left alone.
+    if (submitted !== calendarEvent[field]?.toISOString().slice(0, 16)) {
+      calendarEvent[field] = parseCalendarInputDate(submitted);
+    }
+  }
   calendarEvent.isAllDay = getFormDataField(formData, 'isAllDay') === 'true';
   calendarEvent.status = getFormDataField(formData, 'status') as CalendarEvent['status'];
 
@@ -137,7 +145,7 @@ async function post({ request, user, match, session, isRunningLocally }: Request
       updatedIcs = updateIcs(calendarEvent.data || '', calendarEvent);
     }
 
-    await CalendarEventModel.update(user!.id, calendarEvent.url!, updatedIcs);
+    await CalendarEventModel.update(user!.id, calendarEvent.url, updatedIcs, calendarEvent.etag);
 
     notice = 'Event updated successfully!';
   } catch (error) {
@@ -146,7 +154,8 @@ async function post({ request, user, match, session, isRunningLocally }: Request
     errorMessage = (error as Error).toString();
   }
 
-  const updatedCalendarEvent = (await CalendarEventModel.get(user!.id, calendarId, calendarEventId))!;
+  const updatedCalendarEvent = await CalendarEventModel.get(user!.id, calendarId, calendarEvent.uid!);
+  if (!updatedCalendarEvent) throw new Error('NotFound');
 
   const htmlContent = defaultHtmlContent({
     calendarEvent: updatedCalendarEvent,

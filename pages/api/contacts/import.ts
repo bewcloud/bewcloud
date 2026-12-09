@@ -30,18 +30,24 @@ async function post({ request, user }: RequestHandlerParams) {
 
   const vCards = splitTextIntoVCards(requestBody.vCards);
 
-  await concurrentPromises(
+  const imported = await concurrentPromises(
     vCards.map((vCard) => async () => {
       const contactId = getIdFromVCard(vCard);
 
-      await ContactModel.create(userId, requestBody.addressBookId, contactId, vCard);
+      try {
+        await ContactModel.create(userId, requestBody.addressBookId, contactId, vCard);
+        return true;
+      } catch (error) {
+        console.error(error);
+        return false;
+      }
     }),
     5,
   );
 
   const contacts = await ContactModel.list(userId, requestBody.addressBookId);
 
-  const responseBody: ResponseBody = { success: true, contacts };
+  const responseBody: ResponseBody = { success: imported.every(Boolean), contacts };
 
   return new Response(JSON.stringify(responseBody));
 }

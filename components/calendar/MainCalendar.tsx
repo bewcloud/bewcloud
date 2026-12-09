@@ -2,7 +2,7 @@ import { useSignal } from '@preact/signals';
 
 import { Calendar, CalendarEvent } from '/lib/models/calendar.ts';
 import { capitalizeWord } from '/public/ts/utils/misc.ts';
-import { generateVCalendar } from '/public/ts/utils/calendar.ts';
+import { calendarTimezones, splitTextIntoVEvents, wrapCalendar } from '/public/ts/utils/calendar.ts';
 import {
   RequestBody as ExportRequestBody,
   ResponseBody as ExportResponseBody,
@@ -156,8 +156,11 @@ export default function MainCalendar(
     };
   }
 
-  async function onClickDeleteEvent(calendarEventId: string) {
-    if (confirm('Are you sure you want to delete this event?')) {
+  async function onClickDeleteEvent(event: CalendarEvent) {
+    const message = event.isRecurring
+      ? 'Are you sure you want to delete all instances of this recurring event?'
+      : 'Are you sure you want to delete this event?';
+    if (confirm(message)) {
       if (isDeleting.value) {
         return;
       }
@@ -169,8 +172,8 @@ export default function MainCalendar(
           calendarIds: visibleCalendars.map((calendar) => calendar.uid!),
           calendarView: view,
           calendarStartDate: startDate,
-          calendarEventId,
-          calendarId: calendarEvents.value.find((calendarEvent) => calendarEvent.uid === calendarEventId)!.calendarId,
+          calendarEventId: event.recurrenceMasterUid || event.uid!,
+          calendarId: event.calendarId,
         };
         const response = await fetch(`/api/calendar/delete-event`, {
           method: 'POST',
@@ -314,15 +317,13 @@ export default function MainCalendar(
             method: 'POST',
             body: JSON.stringify(requestBody),
           });
+          if (!response.ok) throw new Error(await response.text());
           const result = await response.json() as ImportResponseBody;
 
-          if (!result.success) {
-            throw new Error('Failed to import file!');
-          }
-
           calendarEvents.value = [...result.newCalendarEvents];
+          if (!result.success) alert('Some events could not be imported. Existing events were kept.');
         } catch (error) {
-          console.error(error);
+          alert((error as Error).message);
         }
 
         isImporting.value = false;
@@ -356,7 +357,10 @@ export default function MainCalendar(
         throw new Error('Failed to get contact!');
       }
 
-      const exportContents = generateVCalendar([...result.calendarEvents]);
+      const resources = new Map(result.calendarEvents.map((event) => [event.url, event.data!]));
+      const originals = Array.from(resources.values());
+      const zones = new Set(originals.flatMap(calendarTimezones));
+      const exportContents = wrapCalendar([...zones, ...originals.flatMap(splitTextIntoVEvents)]);
 
       // Add content-type
       const vCardContent = ['data:text/calendar; charset=utf-8,', encodeURIComponent(exportContents)].join('');

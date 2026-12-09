@@ -26,6 +26,7 @@ async function post({ request, user }: RequestHandlerParams) {
   const calendarEvents = await CalendarEventModel.list(
     user!.id,
     requestBody.calendarIds,
+    { includeData: true },
   );
 
   const responseBody: ResponseBody = { success: true, calendarEvents };

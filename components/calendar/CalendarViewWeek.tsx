@@ -1,5 +1,5 @@
 import { Calendar, CalendarEvent } from '/lib/models/calendar.ts';
-import { getCalendarEventStyle, getDaysForWeek } from '/public/ts/utils/calendar.ts';
+import { calendarDisplayEnd, getCalendarEventStyle, getDaysForWeek } from '/public/ts/utils/calendar.ts';
 
 interface CalendarViewWeekProps {
   startDate: Date;
@@ -47,7 +47,7 @@ export default function CalendarViewWeek(
             endDayDate.setUTCMilliseconds(999);
 
             const eventStartDate = new Date(calendarEvent.startDate);
-            const eventEndDate = new Date(calendarEvent.endDate);
+            const eventEndDate = calendarDisplayEnd(calendarEvent);
 
             // Event starts and ends on this day
             if (eventStartDate >= startDayDate && eventEndDate <= endDayDate) {
@@ -141,8 +141,7 @@ export default function CalendarViewWeek(
                   }
 
                   const eventStartDate = new Date(calendarEvent.startDate);
-                  const eventEndDate = new Date(calendarEvent.endDate);
-                  eventEndDate.setUTCSeconds(eventEndDate.getUTCSeconds() - 1); // Take one second back so events don't bleed into the next hour
+                  const eventEndDate = calendarDisplayEnd(calendarEvent);
 
                   // Event starts and ends on this hour
                   if (eventStartDate >= startHourDate && eventEndDate <= endHourDate) {

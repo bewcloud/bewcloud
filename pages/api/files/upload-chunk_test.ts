@@ -2,6 +2,7 @@ import { assertEquals } from '@std/assert';
 import { join, relative } from '@std/path';
 
 import { AppConfig } from '/lib/config.ts';
+import { generateUploadSessionTag } from '/lib/auth.ts';
 import { User } from '/lib/types.ts';
 
 import uploadChunkPage from './upload-chunk.ts';
@@ -28,6 +29,7 @@ async function pathExists(path: string): Promise<boolean> {
 }
 
 async function uploadChunk(user: User, parentPath: string, name: string, contents: string): Promise<Response> {
+  const sessionId = crypto.randomUUID();
   const form = new FormData();
   form.set('upload_id', crypto.randomUUID());
   form.set('chunk_index', '0');
@@ -36,7 +38,7 @@ async function uploadChunk(user: User, parentPath: string, name: string, content
   form.set('parent_path', parentPath);
   form.set('name', name);
   form.set('chunk', new File([new TextEncoder().encode(contents)], 'chunk.txt'));
-  form.set('upload_session_tag', '');
+  form.set('upload_session_tag', await generateUploadSessionTag(sessionId));
 
   const request = new Request('http://localhost:8000/api/files/upload-chunk', { method: 'POST', body: form });
 
@@ -44,7 +46,7 @@ async function uploadChunk(user: User, parentPath: string, name: string, content
     request,
     match: { pathname: { groups: {} } } as unknown as URLPatternResult,
     user,
-    session: null,
+    session: { tokenData: { user_id: user.id, session_id: sessionId } },
     isRunningLocally: true,
   });
 }

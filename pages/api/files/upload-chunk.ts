@@ -66,7 +66,6 @@ async function post({ request, user, session }: RequestHandlerParams) {
   const chunkIndex = parseInt(chunkIndexStr, 10);
   const totalChunks = parseInt(totalChunksStr, 10);
 
-  // Uploads are queued in a service worker that outlives the page, so a queue left over from a previous session must not keep writing into whoever is logged in now. Cookie sessions must send a matching tag; basic auth has no session id and skips this.
   if (!await isUploadSessionTagValid(uploadSessionTag, session?.tokenData?.session_id)) {
     return new Response('Forbidden', { status: 403 });
   }

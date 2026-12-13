@@ -228,19 +228,15 @@ function isInternalHostname(hostname: string): boolean {
   return !normalizedHostname.includes('.');
 }
 
+export function parseHttpUrl(url: string) {
+  const parsedUrl = URL.parse(url);
+  return parsedUrl && FETCHABLE_PROTOCOLS.includes(parsedUrl.protocol) ? parsedUrl : null;
+}
+
 /** Whether the server may fetch this user-supplied URL. Checks the URL only, not what it resolves to. */
 export function isFetchableUrl(url: string): boolean {
-  try {
-    const parsedUrl = new URL(url);
-
-    if (!FETCHABLE_PROTOCOLS.includes(parsedUrl.protocol)) {
-      return false;
-    }
-
-    return !isInternalHostname(parsedUrl.hostname);
-  } catch (_error) {
-    return false;
-  }
+  const parsedUrl = parseHttpUrl(url);
+  return parsedUrl !== null && !isInternalHostname(parsedUrl.hostname);
 }
 
 /** Follows redirects manually so every hop gets checked, since a public URL can redirect to an internal one. */

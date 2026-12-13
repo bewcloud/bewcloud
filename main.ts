@@ -2,6 +2,9 @@ import routes, { Route } from './routes.ts';
 import { startCrons } from './crons/index.ts';
 import { Page } from './lib/page.ts';
 import { AppConfig } from './lib/config.ts';
+import { isDavPath } from './lib/auth.ts';
+import { defaultSecurityHeaders } from './lib/utils/misc.ts';
+import { parseHttpUrl } from './public/ts/utils/misc.ts';
 
 const config = await AppConfig.getConfig();
 const MAX_REQUEST_SIZE_IN_MEGABYTES = config.core.maxRequestSizeInMegabytes;
@@ -9,8 +12,43 @@ const MAX_UPLOAD_SIZE_IN_MEGABYTES = config.files.maxUploadSizeInMegabytes;
 const MAX_REQUEST_SIZE_IN_BYTES = MAX_REQUEST_SIZE_IN_MEGABYTES * 1024 * 1024;
 const MAX_UPLOAD_SIZE_IN_BYTES = MAX_UPLOAD_SIZE_IN_MEGABYTES * 1024 * 1024;
 
-function applyCorsHeadersToResponse(origin: string, response: Response) {
+function isSameOrigin(request: Request, url: URL, configuredOrigin: string | undefined) {
+  const fetchSite = request.headers.get('sec-fetch-site');
+  if (fetchSite === 'same-site' || fetchSite === 'cross-site') {
+    return false;
+  }
+
+  const requestOrigin = request.headers.get('origin');
+  // A TLS-terminating proxy can make the browser's HTTPS origin look like HTTP to the server.
+  if (!configuredOrigin && fetchSite === 'same-origin') {
+    return requestOrigin !== 'null';
+  }
+
+  const origin = configuredOrigin ?? url.origin;
+  if (requestOrigin !== null) {
+    return requestOrigin === origin;
+  }
+
+  const referer = request.headers.get('referer');
+  if (referer !== null) {
+    return parseHttpUrl(referer)?.origin === origin;
+  }
+
+  return fetchSite === 'same-origin';
+}
+
+function applyCorsHeadersToResponse(origin: string | undefined, response: Response) {
   const headers = response.headers;
+  if (!origin) {
+    // DAV responses can include headers from the upstream server.
+    for (const name of [...headers.keys()]) {
+      if (name.startsWith('access-control-')) {
+        headers.delete(name);
+      }
+    }
+    return;
+  }
+
   headers.set('Access-Control-Allow-Origin', origin);
   headers.set('Access-Control-Allow-Credentials', 'true');
   headers.set(
@@ -21,21 +59,6 @@ function applyCorsHeadersToResponse(origin: string, response: Response) {
     'Access-Control-Allow-Methods',
     'POST, OPTIONS, GET, PUT, DELETE',
   );
-  if (!headers.get('content-security-policy')) {
-    headers.set(
-      'Content-Security-Policy',
-      "default-src 'self'; child-src 'none'; worker-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'",
-    );
-  }
-  if (!headers.get('x-frame-options')) {
-    headers.set('X-Frame-Options', 'DENY');
-  }
-  if (!headers.get('x-content-type-options')) {
-    headers.set('X-Content-Type-Options', 'nosniff');
-  }
-  if (!headers.get('strict-transport-security')) {
-    headers.set('Strict-Transport-Security', 'max-age=31536000; includeSubDomains; preload');
-  }
 }
 
 function handleLogging(request: Request, response: Response) {
@@ -57,7 +80,8 @@ function handleLogging(request: Request, response: Response) {
 
 async function handler(request: Request) {
   const contentLength = request.headers.get('content-length');
-  const path = new URL(request.url).pathname;
+  const url = new URL(request.url);
+  const path = url.pathname;
 
   const isUploadRequest = path.startsWith('/api/files/upload') || path.startsWith('/dav');
   const maxSizeInBytes = isUploadRequest ? MAX_UPLOAD_SIZE_IN_BYTES : MAX_REQUEST_SIZE_IN_BYTES;
@@ -66,26 +90,24 @@ async function handler(request: Request) {
     return new Response('Payload too large', { status: 413 });
   }
 
-  const origin = request.headers.get('Origin') || '*';
+  const baseUrl = parseHttpUrl(config.auth.baseUrl);
+  // Secondary cookie domains serve their own sessions and don't grant CORS access to the primary origin.
+  const isSecondaryDomain = url.hostname !== baseUrl?.hostname &&
+    (config.auth.skipCookieDomainSecurity || await AppConfig.isCookieDomainAllowed(url.hostname));
+  const corsOrigin = isSecondaryDomain ? undefined : baseUrl?.origin;
 
-  // CORS headers for non-DAV routes
-  if (
-    request.method == 'OPTIONS' && path !== '/dav' && !path.startsWith('/dav/') && path !== '/carddav' &&
-    !path.startsWith('/carddav/') && path !== '/caldav' && !path.startsWith('/caldav/')
-  ) {
-    const response = new Response(null, {
-      status: 204,
-    });
-    const headers = response.headers;
-    headers.set('Access-Control-Allow-Origin', origin);
-    headers.set('Access-Control-Allow-Credentials', 'true');
-    headers.set('Access-Control-Allow-Methods', 'POST, OPTIONS, GET, PUT, DELETE');
-    headers.set(
-      'Access-Control-Allow-Headers',
-      'Content-Type, Content-Length, Accept-Encoding, X-CSRF-Token, Authorization, accept, origin, Cache-Control, X-Requested-With',
-    );
+  if (request.method === 'OPTIONS' && !isDavPath(path)) {
+    const response = new Response(null, { status: 204 });
+    applyCorsHeadersToResponse(corsOrigin, response);
     return response;
   }
+
+  // A TLS proxy preserves the secondary host and port, but Deno sees the internal HTTP scheme.
+  if (isSecondaryDomain && baseUrl?.protocol === 'https:') {
+    url.protocol = 'https:';
+  }
+  const isWrite = path === '/logout' || !['GET', 'HEAD', 'OPTIONS', 'PROPFIND', 'REPORT'].includes(request.method);
+  const isCrossOriginWrite = isWrite && request.headers.has('cookie') && !isSameOrigin(request, url, corsOrigin);
 
   const routeKeys = Object.keys(routes);
 
@@ -94,9 +116,14 @@ async function handler(request: Request) {
     const match = route.pattern.exec(request.url);
 
     if (match) {
-      const response = await route.handler(request, match);
+      const response = await route.handler(request, match, isCrossOriginWrite);
 
-      applyCorsHeadersToResponse(origin, response);
+      applyCorsHeadersToResponse(corsOrigin, response);
+      for (const [name, value] of Object.entries(defaultSecurityHeaders)) {
+        if (!response.headers.get(name)) {
+          response.headers.set(name, value);
+        }
+      }
       handleLogging(request, response);
 
       return response;

@@ -13,6 +13,8 @@ import Loading from '/components/Loading.ts';
 
 interface SettingsProps {
   formData: Record<string, any>;
+  emailToVerify?: string;
+  isSsoOnly: boolean;
   error?: {
     title: string;
     message: string;
@@ -33,6 +35,8 @@ interface SettingsProps {
 }
 
 export type Action =
+  | 'send-verification-code'
+  | 'verify-current-email'
   | 'change-email'
   | 'verify-change-email'
   | 'change-password'
@@ -42,6 +46,8 @@ export type Action =
   | 'change-timezone';
 
 export const actionWords = new Map<Action, string>([
+  ['send-verification-code', 'send verification code'],
+  ['verify-current-email', 'verify email'],
   ['change-email', 'change email'],
   ['verify-change-email', 'change email'],
   ['change-password', 'change password'],
@@ -64,27 +70,22 @@ function formFields(action: Action, formData: FormData, currency?: SupportedCurr
     },
   ];
 
-  if (action === 'change-email') {
+  if (action === 'change-email' || action === 'verify-change-email') {
     fields.push({
       name: 'email',
-      label: 'Email',
+      label: 'New email',
       type: 'email',
       placeholder: 'jane.doe@example.com',
       value: getFormDataField(formData, 'email'),
       required: true,
     });
-  } else if (action === 'verify-change-email') {
+  }
+
+  if (action === 'verify-current-email' || action === 'verify-change-email') {
     fields.push({
-      name: 'email',
-      label: 'Email',
-      type: 'email',
-      placeholder: 'jane.doe@example.com',
-      value: getFormDataField(formData, 'email'),
-      required: true,
-    }, {
       name: 'verification-code',
       label: 'Verification Code',
-      description: `The verification code to validate your new email.`,
+      description: 'The verification code sent to your email address.',
       type: 'text',
       placeholder: '000000',
       required: true,
@@ -151,9 +152,47 @@ function formFields(action: Action, formData: FormData, currency?: SupportedCurr
   return fields;
 }
 
+function emailForm(formData: FormData, { emailToVerify, isSsoOnly }: { emailToVerify?: string; isSsoOnly?: boolean }) {
+  const verifyAction = emailToVerify ? 'verify-current-email' : 'verify-change-email';
+  const showCode = getFormDataField(formData, 'action') === verifyAction;
+  const initialAction = emailToVerify ? 'send-verification-code' : 'change-email';
+  const action = showCode ? verifyAction : initialAction;
+
+  return html`
+    <h2 class="text-2xl mb-4 text-left px-4 max-w-3xl mx-auto lg:min-w-96">
+      ${emailToVerify ? 'Verify your email for WebDav access' : 'Change your email'}
+    </h2>
+
+    <form method="POST" class="mb-12">
+      ${emailToVerify ? html`<p class="mb-4">${escapeHtml(emailToVerify)}</p>` : ''}
+      ${isSsoOnly
+        ? html`
+          <p class="mb-4">Your email must match the address from your SSO provider to keep access to this account.</p>
+        `
+        : ''}
+      ${formFields(action, formData).map((field) => generateFieldHtml(field, formData)).join('')}
+      <section class="flex justify-end ${showCode ? 'gap-8' : 'gap-2'} mt-8 mb-4">
+        ${showCode
+          ? html`
+            <button class="button" type="submit">${emailToVerify ? 'Verify email' : 'Confirm email change'}</button>
+            <button class="button-secondary order-first" type="submit" name="request-new-code" value="1"
+              formnovalidate>Request new code</button>
+          `
+          : html`
+            <button class="button-secondary" type="submit">${emailToVerify
+              ? 'Send verification code'
+              : 'Change email'}</button>
+          `}
+      </section>
+    </form>
+  `;
+}
+
 export default function Settings(
   {
     formData: formDataObject,
+    emailToVerify,
+    isSsoOnly,
     error,
     notice,
     currency,
@@ -168,11 +207,6 @@ export default function Settings(
   const formData = convertObjectToFormData(formDataObject);
 
   const multiFactorAuthMethods = getEnabledMultiFactorAuthMethodsFromUser(user);
-
-  const emailFormAction: Action = notice?.title === 'Verify your email!' ||
-      (getFormDataField(formData, 'action') === 'verify-change-email' && notice?.title !== 'Email updated!')
-    ? 'verify-change-email'
-    : 'change-email';
 
   return html`
     <section class="mx-auto max-w-7xl my-8">
@@ -192,22 +226,8 @@ export default function Settings(
         `
         : ''}
 
-      <h2 class="text-2xl mb-4 text-left px-4 max-w-3xl mx-auto lg:min-w-96">Change your email</h2>
-
-      <form method="POST" class="mb-12">
-        ${formFields(emailFormAction, formData).map((field) => generateFieldHtml(field, formData)).join('')}
-        <section class="flex justify-end ${emailFormAction === 'verify-change-email' ? 'gap-8' : 'gap-2'} mt-8 mb-4">
-          ${emailFormAction === 'verify-change-email'
-            ? html`
-              <button class="button" type="submit">Verify email</button>
-              <button class="button-secondary order-first" type="submit" name="request-new-code" value="1"
-                formnovalidate>Request new code</button>
-            `
-            : html`
-              <button class="button-secondary" type="submit">Change email</button>
-            `}
-        </section>
-      </form>
+      ${emailToVerify ? emailForm(formData, { emailToVerify }) : ''}
+      ${emailForm(formData, { isSsoOnly })}
 
       <h2 class="text-2xl mb-4 text-left px-4 max-w-3xl mx-auto lg:min-w-96">Change your password</h2>
 

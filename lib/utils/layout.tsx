@@ -3,6 +3,7 @@ import { renderToString } from 'preact-render-to-string';
 import denoConfig from '/deno.json' with { type: 'json' };
 import { RequestHandlerParams } from '/lib/page.ts';
 import { AppConfig } from '/lib/config.ts';
+import { defaultSecurityHeaders } from '/lib/utils/misc.ts';
 import { escapeHtml, html, serializeForInlineScript } from '/public/ts/utils/misc.ts';
 
 import Header from '/components/Header.tsx';
@@ -85,11 +86,7 @@ const importMap = denoConfig.frontendImports.reduce(
 export async function basicLayoutResponse(htmlContent: string, options: BasicLayoutOptions) {
   const headers: HeadersInit = {
     'content-type': 'text/html; charset=utf-8',
-    'content-security-policy':
-      `default-src 'self'; child-src 'none'; worker-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'`,
-    'x-frame-options': 'DENY',
-    'x-content-type-options': 'nosniff',
-    'strict-transport-security': 'max-age=31536000; includeSubDomains; preload',
+    ...defaultSecurityHeaders,
   };
 
   return new Response(await basicLayout(htmlContent, options), {

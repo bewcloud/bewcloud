@@ -359,7 +359,7 @@ self.addEventListener('message', (event) => {
       return;
     }
 
-    // Sent on logout, so the next user on this browser doesn't get this user's failure (basic auth shares an empty session tag).
+    // Sent on logout so the next user on this browser doesn't get this user's failure.
     lastError = null;
     drainedCountByBatchId = null;
 

@@ -15,6 +15,7 @@ const titlePrefix = 'Settings';
 async function get({ request, user, match, session, isRunningLocally }: RequestHandlerParams): Promise<Response> {
   const isExpensesAppEnabled = await AppConfig.isAppEnabled('expenses');
   const helpEmail = (await AppConfig.getConfig()).visuals.helpEmail;
+  const isEmailVerificationEnabled = await AppConfig.isEmailVerificationEnabled();
   const isMultiFactorAuthEnabled = await AppConfig.isMultiFactorAuthEnabled();
   const isCalendarAppEnabled = await AppConfig.isAppEnabled('calendar');
 
@@ -24,6 +25,7 @@ async function get({ request, user, match, session, isRunningLocally }: RequestH
     timezoneId: user!.extra.timezone?.id || 'UTC',
     isExpensesAppEnabled,
     helpEmail,
+    isEmailVerificationEnabled,
     isMultiFactorAuthEnabled,
     isCalendarAppEnabled,
     user: user!,
@@ -43,6 +45,7 @@ async function get({ request, user, match, session, isRunningLocally }: RequestH
 async function post({ request, user, match, session, isRunningLocally }: RequestHandlerParams): Promise<Response> {
   const isExpensesAppEnabled = await AppConfig.isAppEnabled('expenses');
   const helpEmail = (await AppConfig.getConfig()).visuals.helpEmail;
+  const isEmailVerificationEnabled = await AppConfig.isEmailVerificationEnabled();
   const isMultiFactorAuthEnabled = await AppConfig.isMultiFactorAuthEnabled();
   const isCalendarAppEnabled = await AppConfig.isAppEnabled('calendar');
 
@@ -57,59 +60,64 @@ async function post({ request, user, match, session, isRunningLocally }: Request
   try {
     action = getFormDataField(formData, 'action') as Action;
 
-    if (getFormDataField(formData, 'request-new-code')) {
-      action = 'change-email';
-      formData.set('action', 'change-email');
-      formData.delete('verification-code');
-    }
+    const verifyCurrentEmail = action === 'send-verification-code' || action === 'verify-current-email';
+    const changeEmail = action === 'change-email' || action === 'verify-change-email';
+    if (verifyCurrentEmail || changeEmail) {
+      if (verifyCurrentEmail) {
+        formData.delete('email');
+        if (!isEmailVerificationEnabled || user!.extra.is_email_verified) {
+          throw new Error('Email verification is not required.');
+        }
+      }
 
-    if (action !== 'change-email' && action !== 'verify-change-email') {
-      formData.set('email', user!.email);
-    }
-
-    if ((action === 'change-email' || action === 'verify-change-email')) {
-      const email = getFormDataField(formData, 'email');
-
+      const email = verifyCurrentEmail ? user!.email : getFormDataField(formData, 'email');
       if (!validateEmail(email)) {
         throw new Error(`Invalid email.`);
       }
 
-      if (email === user!.email) {
-        throw new Error(`New email is the same as the current email.`);
+      if (changeEmail) {
+        if (email === user!.email) {
+          throw new Error(`New email is the same as the current email.`);
+        }
+        if (await UserModel.getByEmail(email)) {
+          throw new Error('Email is already in use.');
+        }
       }
 
-      const matchingUser = await UserModel.getByEmail(email);
-
-      if (matchingUser) {
-        throw new Error('Email is already in use.');
-      }
-
-      if (action === 'change-email' && (await AppConfig.isEmailVerificationEnabled())) {
+      const sendCode = action === 'send-verification-code' || action === 'change-email' ||
+        formData.has('request-new-code');
+      if (isEmailVerificationEnabled && sendCode) {
+        formData.delete('verification-code');
         const verificationCode = await VerificationCodeModel.create(user!, email, 'email');
 
         await EmailModel.sendVerificationEmail(email, verificationCode);
 
-        formData.set('action', 'verify-change-email');
+        formData.set('action', verifyCurrentEmail ? 'verify-current-email' : 'verify-change-email');
 
-        successTitle = 'Verify your email!';
-        successMessage = 'You have received a code in your new email. Use it to verify it here.';
+        successTitle = verifyCurrentEmail ? 'Verify your email!' : 'Confirm your email change';
+        successMessage = `Enter the verification code we sent to ${email}.`;
       } else {
-        if (await AppConfig.isEmailVerificationEnabled()) {
+        if (isEmailVerificationEnabled) {
           const code = getFormDataField(formData, 'verification-code');
 
           await VerificationCodeModel.validate(user!, email, code, 'email');
+          if (verifyCurrentEmail && !await UserModel.markEmailVerified(user!.id, email)) {
+            throw new Error('Your email address changed. Reload Settings and try again.');
+          }
+          user!.extra.is_email_verified = true;
         }
 
-        user!.email = email;
-
-        await UserModel.update(user!);
+        if (changeEmail) {
+          user!.email = email;
+          await UserModel.update(user!);
+        }
 
         formData.set('action', 'change-email');
         formData.delete('email');
         formData.delete('verification-code');
 
-        successTitle = 'Email updated!';
-        successMessage = 'Email updated successfully.';
+        successTitle = verifyCurrentEmail ? 'Email verified!' : 'Email updated!';
+        successMessage = verifyCurrentEmail ? 'Your email address has been verified.' : 'Email updated successfully.';
       }
     } else if (action === 'change-password') {
       const currentPassword = getFormDataField(formData, 'current-password');
@@ -217,6 +225,7 @@ async function post({ request, user, match, session, isRunningLocally }: Request
       timezoneId: user!.extra.timezone?.id || 'UTC',
       isExpensesAppEnabled,
       helpEmail,
+      isEmailVerificationEnabled,
       isMultiFactorAuthEnabled,
       isCalendarAppEnabled,
       user: user!,
@@ -243,6 +252,7 @@ async function post({ request, user, match, session, isRunningLocally }: Request
       timezoneId: user!.extra.timezone?.id || 'UTC',
       isExpensesAppEnabled,
       helpEmail,
+      isEmailVerificationEnabled,
       isMultiFactorAuthEnabled,
       isCalendarAppEnabled,
       user: user!,
@@ -267,6 +277,7 @@ function defaultHtmlContent({
   currency,
   timezoneId,
   isExpensesAppEnabled,
+  isEmailVerificationEnabled,
   isMultiFactorAuthEnabled,
   isCalendarAppEnabled,
   helpEmail,
@@ -278,13 +289,16 @@ function defaultHtmlContent({
   currency?: SupportedCurrencySymbol;
   timezoneId?: string;
   isExpensesAppEnabled: boolean;
+  isEmailVerificationEnabled: boolean;
   isMultiFactorAuthEnabled: boolean;
   isCalendarAppEnabled: boolean;
   helpEmail: string;
-  user: { extra: Pick<User['extra'], 'multi_factor_auth_methods'> };
+  user: User;
 }) {
   const settingsHtml = Settings({
     formData,
+    emailToVerify: isEmailVerificationEnabled && !user.extra.is_email_verified ? user.email : undefined,
+    isSsoOnly: !user.hashed_password,
     error,
     notice,
     currency,

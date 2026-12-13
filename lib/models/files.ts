@@ -1,6 +1,6 @@
 import { dirname, join, resolve } from '@std/path';
 import { lookup } from 'mrmime';
-import { Cookie, getCookies, setCookie } from '@std/http';
+import { Cookie, setCookie } from '@std/http';
 
 import { AppConfig } from '/lib/config.ts';
 import { Directory, DirectoryFile, FileShare } from '/lib/types.ts';
@@ -16,6 +16,7 @@ import {
   COOKIE_NAME as AUTH_COOKIE_NAME,
   generateKey,
   generateToken,
+  getRequestCookies,
   JWT_SECRET,
   resolveCookieDomain,
   verifyAuthJwt,
@@ -437,7 +438,9 @@ export class FileModel {
       const command = new Deno.Command(`grep`, {
         args: [
           `-rHisl`,
-          `${searchTerm}`,
+          `-e`,
+          searchTerm,
+          `--`,
           `.`, // proper cwd is sent below
         ],
         cwd: rootPath,
@@ -587,17 +590,8 @@ export class FileShareModel {
   }
 
   static async getDataFromRequest(request: Request): Promise<{ fileShareId: string; hashedPassword: string } | null> {
-    const cookies = getCookies(request.headers);
-
-    if (cookies[COOKIE_NAME]) {
-      const result = await this.getDataFromCookie(cookies[COOKIE_NAME]);
-
-      if (result) {
-        return result;
-      }
-    }
-
-    return null;
+    const cookies = getRequestCookies(request);
+    return await this.getDataFromCookie(cookies[COOKIE_NAME] ?? '');
   }
 
   private static async getDataFromCookie(

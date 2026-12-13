@@ -37,6 +37,19 @@ async function listTempFiles(userRootPath: string) {
   return names;
 }
 
+Deno.test('that FileModel.searchContents treats leading dashes as part of the search pattern', async () => {
+  await withUserDirectory(async (userRootPath, userId) => {
+    await Deno.writeTextFile(join(userRootPath, 'notes.txt'), 'Try --help or -i');
+    await Deno.writeTextFile(join(userRootPath, 'other.txt'), 'Another file');
+
+    for (const pattern of ['--help', '-i', '^try .*help']) {
+      const { success, files } = await FileModel.searchContents(userId, pattern);
+      assertEquals(success, true);
+      assertEquals(files.map((file) => file.file_name), ['notes.txt'], pattern);
+    }
+  });
+});
+
 Deno.test('that FileModel.create refuses to write over an existing file unless asked to overwrite', async () => {
   await withUserDirectory(async (userRootPath, userId) => {
     await Deno.writeTextFile(join(userRootPath, 'notes.txt'), 'original');

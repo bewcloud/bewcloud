@@ -2,7 +2,7 @@ import { serveFile } from '@std/http/file-server';
 
 import { isRunningLocally as isAppRunningLocally } from '/public/ts/utils/misc.ts';
 import { resolveSafePublicFilePath, serveFileWithTs } from '/lib/utils/misc.ts';
-import { getDataFromRequest } from '/lib/auth.ts';
+import { COOKIE_NAME, getDataFromRequest, getRequestCookies, isDavPath } from '/lib/auth.ts';
 import { Page } from '/lib/page.ts';
 
 export interface Route {
@@ -10,6 +10,7 @@ export interface Route {
   handler: (
     request: Request,
     match: URLPatternResult,
+    isCrossOriginWrite?: boolean,
   ) => Response | Promise<Response>;
 }
 
@@ -20,7 +21,7 @@ interface Routes {
 function createPageRouteHandler(id: string, pathname: string) {
   return {
     pattern: new URLPattern({ pathname }),
-    handler: async (request: Request, match: URLPatternResult) => {
+    handler: async (request: Request, match: URLPatternResult, isCrossOriginWrite = false) => {
       try {
         const page: Page = (await import(`/pages/${id}`)).default;
 
@@ -36,7 +37,20 @@ function createPageRouteHandler(id: string, pathname: string) {
           catchAll,
         } = page;
 
-        const { user, session, tokenData } = (await getDataFromRequest(request)) || {};
+        const cookies = getRequestCookies(request);
+        const { user, session, tokenData } = (await getDataFromRequest(request, cookies)) || {};
+
+        if (isCrossOriginWrite) {
+          // DAV can fall back to Basic auth. Web pages also use cookies for pending MFA and file shares.
+          const usesCookies = isDavPath(match.pathname.input)
+            ? session
+            : Object.entries(cookies).some(([name, value]) =>
+              value && (name === COOKIE_NAME || name.startsWith(`${COOKIE_NAME}-`))
+            );
+          if (usesCookies) {
+            return new Response('Forbidden', { status: 403 });
+          }
+        }
 
         switch (request.method) {
           case 'GET':

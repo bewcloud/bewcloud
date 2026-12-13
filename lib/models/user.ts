@@ -89,6 +89,18 @@ export class UserModel {
     return newUser;
   }
 
+  static async markEmailVerified(userId: string, email: string) {
+    const updated = await db.query(
+      sql`UPDATE "bewcloud_users"
+        SET "extra" = jsonb_set("extra", '{is_email_verified}', 'true')
+        WHERE "id" = $1 AND "email" = $2
+        RETURNING "id"`,
+      [userId, email],
+    );
+
+    return updated.length > 0;
+  }
+
   static async update(user: User) {
     await db.query(
       sql`UPDATE "bewcloud_users" SET

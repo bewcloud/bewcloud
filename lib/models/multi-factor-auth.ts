@@ -1,4 +1,4 @@
-import { Cookie, getCookies, setCookie } from '@std/http';
+import { Cookie, setCookie } from '@std/http';
 
 import { MultiFactorAuthMethod, User } from '/lib/types.ts';
 import {
@@ -10,6 +10,7 @@ import {
   COOKIE_NAME as AUTH_COOKIE_NAME,
   generateKey,
   generateToken,
+  getRequestCookies,
   JWT_SECRET,
   JwtData,
   resolveCookieDomain,
@@ -154,17 +155,8 @@ export class MultiFactorAuthModel {
   static async getDataFromRequest(
     request: Request,
   ): Promise<{ user: User; isEmailCodeSent: boolean; expiresAt?: Date } | null> {
-    const cookies = getCookies(request.headers);
-
-    if (cookies[COOKIE_NAME]) {
-      const result = await this.getDataFromCookie(cookies[COOKIE_NAME]);
-
-      if (result) {
-        return result;
-      }
-    }
-
-    return null;
+    const cookies = getRequestCookies(request);
+    return await this.getDataFromCookie(cookies[COOKIE_NAME] ?? '');
   }
 
   private static async getDataFromCookie(

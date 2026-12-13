@@ -29,7 +29,6 @@ async function post({ request, user, session }: RequestHandlerParams) {
   const uploadSessionTag = requestBody.get('upload_session_tag') as string;
   const overwrite = requestBody.get('overwrite') === 'true';
 
-  // Uploads are queued in a service worker that outlives the page, so a queue left over from a previous session must not keep writing into whoever is logged in now. Cookie sessions must send a matching tag; basic auth has no session id and skips this.
   if (!await isUploadSessionTagValid(uploadSessionTag, session?.tokenData?.session_id)) {
     return new Response('Forbidden', { status: 403 });
   }

@@ -67,58 +67,63 @@ export async function resolveCookieDomain(request: Request) {
   return '';
 }
 
+export function isDavPath(path: string) {
+  return /^\/(dav|caldav|carddav)(\/|$)/.test(path);
+}
+
+export function getRequestCookies(request: Request) {
+  try {
+    return getCookies(request.headers);
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) {
+      throw error;
+    }
+    // Ignore malformed cookies so DAV clients can still use Basic auth (#162).
+    return {};
+  }
+}
+
 export async function getDataFromRequest(
   request: Request,
+  cookies = getRequestCookies(request),
 ): Promise<{ user: User; session: UserSession | undefined; tokenData?: JwtData['data'] } | null> {
-  try {
-    const cookies = getCookies(request.headers);
-
-    if (cookies[COOKIE_NAME]) {
-      const result = await getDataFromCookie(cookies[COOKIE_NAME]);
-
-      if (result) {
-        return result;
-      }
-    }
-  } catch (error) {
-    // Don't crash on potentially-troublesome Cookie headers (https://github.com/bewcloud/bewcloud/issues/162)
-    console.error(error);
+  const cookieAuth = await getDataFromCookie(cookies[COOKIE_NAME] ?? '');
+  if (cookieAuth) {
+    return cookieAuth;
   }
 
   const authorizationHeader = request.headers.get('authorization');
 
-  if (authorizationHeader) {
-    const result = await getDataFromAuthorizationHeader(authorizationHeader);
-
-    if (result) {
-      return result;
-    }
+  if (authorizationHeader && isDavPath(new URL(request.url).pathname)) {
+    return await getDataFromAuthorizationHeader(authorizationHeader);
   }
 
   return null;
 }
 
 async function getDataFromAuthorizationHeader(authorizationHeader: string) {
-  if (!authorizationHeader) {
-    return null;
-  }
-
-  // Only basic auth is supported for now
   if (!authorizationHeader.startsWith('Basic ')) {
     return null;
   }
 
   try {
-    const basicAuthHash = authorizationHeader.split('Basic ')[1] || '';
+    const credentials = dataToText(decodeBase64(authorizationHeader.slice(6)));
+    const separator = credentials.indexOf(':');
+    if (separator < 1) {
+      return null;
+    }
 
-    const [basicAuthUsername, basicAuthPassword] = dataToText(decodeBase64(basicAuthHash)).split(':');
-
-    const hashedPassword = await generateHash(`${basicAuthPassword}:${PASSWORD_SALT}`, 'SHA-256');
+    const basicAuthUsername = credentials.slice(0, separator);
+    const basicAuthPassword = credentials.slice(separator + 1);
 
     const user = await UserModel.getByEmail(basicAuthUsername);
+    if (!user || (!user.extra.is_email_verified && await AppConfig.isEmailVerificationEnabled())) {
+      return null;
+    }
 
-    if (!user || (user.hashed_password !== hashedPassword && user.extra.dav_hashed_password !== hashedPassword)) {
-      throw new Error('Email not found or invalid password.');
+    const hashedPassword = await generateHash(`${basicAuthPassword}:${PASSWORD_SALT}`, 'SHA-256');
+    if (hashedPassword !== user.hashed_password && hashedPassword !== user.extra.dav_hashed_password) {
+      return null;
     }
 
     return { user, session: undefined };
@@ -136,9 +141,8 @@ async function getDataFromCookie(
     return null;
   }
 
-  const key = await generateKey(JWT_SECRET);
-
   try {
+    const key = await generateKey(JWT_SECRET);
     const token = await verifyAuthJwt(key, cookieValue) as JwtData;
 
     const { user, session } = await validateUserAndSession(token.data.user_id, token.data.session_id);
@@ -160,13 +164,12 @@ export async function generateUploadSessionTag(sessionId?: string): Promise<stri
   return await generateHash(`${sessionId}:${PASSWORD_SALT}`, 'SHA-256');
 }
 
-// Cookie sessions must send a matching tag. No session (basic auth) skips the check, including empty tags.
 export async function isUploadSessionTagValid(
   uploadSessionTag: string | null | undefined,
   sessionId?: string,
 ): Promise<boolean> {
   if (!sessionId) {
-    return true;
+    return false;
   }
 
   return uploadSessionTag === await generateUploadSessionTag(sessionId);
@@ -183,7 +186,7 @@ export async function generateToken<T = JwtData>(tokenData: T): Promise<string> 
 export async function logoutUser(request: Request) {
   const tomorrow = new Date(new Date().setDate(new Date().getDate() + 1));
 
-  const cookies = getCookies(request.headers);
+  const cookies = getRequestCookies(request);
 
   const result = await getDataFromCookie(cookies[COOKIE_NAME] ?? '');
 

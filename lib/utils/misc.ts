@@ -2,6 +2,14 @@ import { serveFile } from '@std/http/file-server';
 import { normalize, resolve } from '@std/path';
 import { transpile } from 'deno/emit';
 
+export const defaultSecurityHeaders = {
+  'content-security-policy':
+    `default-src 'self'; child-src 'none'; worker-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; script-src 'self' 'unsafe-inline'`,
+  'x-frame-options': 'DENY',
+  'x-content-type-options': 'nosniff',
+  'strict-transport-security': 'max-age=31536000; includeSubDomains; preload',
+};
+
 interface PublicFilePathResolution {
   absolutePath: string;
   relativePath: string;

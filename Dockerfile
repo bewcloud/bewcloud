@@ -1,4 +1,4 @@
-FROM denoland/deno:ubuntu-2.9.8
+FROM denoland/deno:ubuntu-2.9.10
 
 EXPOSE 8000
 

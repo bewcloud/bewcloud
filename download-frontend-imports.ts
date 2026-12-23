@@ -4,8 +4,8 @@ import { dirname } from '@std/path';
 const downloadDirectory = `${Deno.cwd()}/public/js`;
 
 function extractFileNameFromUrl(url: string) {
-  let fileName = url.replace('https://esm.sh/', '').split('?')[0].trim();
-  if (!fileName.endsWith('.mjs') && !fileName.includes('color@^0.3.0')) {
+  let fileName = url.replace('https://esm.sh/', '').split('?')[0].trim().replaceAll('%5E', '^');
+  if (!fileName.endsWith('.mjs') && !fileName.includes('color@^')) {
     fileName = `${fileName}.mjs`;
   }
   // Replace characters in file names that aren't cross-OS-compatible (looking at Windows, non WSL, mostly)

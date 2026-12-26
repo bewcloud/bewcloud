@@ -120,6 +120,6 @@ These are not officially endorsed, but are alternative ways of running bewCloud.
 
 ## AI Policy
 
-We recognize ethical problems with generative AI and while won't reject contributions solely on that basis (we don't necessarily reject or condemn its use), we're not interested in "drive-by" contributions with little to no context, entirely AI-generated, and with little to no actual interest in the project.
+I recognize ethical problems with generative AI (LLMs) and while I won't reject contributions solely on that basis (I don't reject or condemn its use), I'm not interested in "drive-by" contributions that are mostly or totally AI-generated, with little to no context or actual interest in the project.
 
 Thank you.

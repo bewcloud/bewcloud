@@ -117,3 +117,9 @@ These are not officially endorsed, but are alternative ways of running bewCloud.
   - For installation, please see the [README](https://codeberg.org/ntninja/bewcloud-nixos/src/branch/main/README.md).
 - [`bewcloud-helm`](https://github.com/loboda4450/charts/tree/main/charts/bewcloud) by [@loboda4450](https://github.com/loboda4450/) exposes bewCloud as a Helm chart with support for automatic migrations and more.
   - For installation, please see the [README](https://github.com/loboda4450/charts/blob/main/charts/bewcloud/README.md)
+
+## AI Policy
+
+We recognize ethical problems with generative AI and while won't reject contributions solely on that basis (we don't necessarily reject or condemn its use), we're not interested in "drive-by" contributions with little to no context, entirely AI-generated, and with little to no actual interest in the project.
+
+Thank you.
